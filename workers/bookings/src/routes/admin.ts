@@ -382,7 +382,7 @@ function money(cents: number | null): string {
 }
 
 /** Supplier readiness for a departure: vehicle and guide are tracked separately on purpose. */
-function operationalStatus(departure: DepartureConfig): string {
+export function operationalStatus(departure: DepartureConfig): string {
   const s = departure.supplier;
   const vehicle = s.vehicleConfirmation
     ? `vehicle SUPPLIER CONFIRMED${s.vehicleConfirmation.flexible ? " (flexible)" : ""}, written ref ${s.vehicleConfirmation.writtenReference ?? "pending"}`
@@ -398,7 +398,7 @@ function operationalStatus(departure: DepartureConfig): string {
   return `${vehicle} · ${guide}`;
 }
 
-function scheduleNote(departure: DepartureConfig): string | null {
+export function scheduleNote(departure: DepartureConfig): string | null {
   const c = departure.scheduleCrossCheck;
   if (c.status === "mismatch") return `MISMATCH: site file ${c.siteArrival}–${c.siteDeparture}; planned ${departure.portArrival}–${departure.portDeparture}. ${c.note}`;
   return c.note ?? null;

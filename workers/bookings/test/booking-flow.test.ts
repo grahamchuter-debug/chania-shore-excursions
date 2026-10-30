@@ -24,6 +24,7 @@ import { departureCapacity, departureSaleBlock, returnBufferMinutes, weekdayOf }
 import { CHANNEL_APPROVALS, CHANNEL_RULES, allExposures, channelExposure, warningHoursFor, type ChannelId, type ChannelRules } from "../src/channels";
 import { productDepartureCostCents, supplierCosts } from "../src/vehicles";
 import { departureRows, paymentRows } from "../src/notify";
+import { operationalStatus, scheduleNote } from "../src/routes/admin";
 import { notifyAllocationChanges } from "../src/vehicles";
 import { validDescriptorSuffix } from "../src/stripe-session-options";
 import { createFakeStripe, TEST_WEBHOOK_SECRET, type FakeStripe } from "./fake-stripe";
@@ -1404,5 +1405,23 @@ describe("supplier-confirmed flexible vehicle (the 16 Aptera dates)", () => {
     const ops = Object.fromEntries(departureRows(row, "ops").map((r) => [r.label, r.value]));
     expect(ops["Vehicle status"]).toMatch(/one flexible vehicle, owner-relayed supplier confirmation 2026-10-30; written reference PENDING/);
     expect(ops["Guide status"]).toBe("reserved (date coverage unverified)");
+  });
+});
+
+describe("admin operational status for the 16 Aptera dates", () => {
+  it("shows vehicle supplier-confirmed (flexible, written reference pending) and guide pending on every date", () => {
+    for (const d of APTERA_DEPARTURES_2027) {
+      expect(operationalStatus(d)).toBe(
+        "vehicle SUPPLIER CONFIRMED (flexible), written ref pending · guide PENDING (reserved, date coverage unverified)",
+      );
+    }
+  });
+
+  it("flags the 9 July schedule mismatch and leaves Agia Triada / Falassarna without a vehicle confirmation", () => {
+    const jul9 = APTERA_DEPARTURES_2027.find((d) => d.date === "2027-07-09")!;
+    expect(scheduleNote(jul9)).toMatch(/^MISMATCH: site file 07:00–18:00; planned 08:00–18:00/);
+    for (const d of [...AGIA_TRIADA_DEPARTURES_2027, ...FALASSARNA_DEPARTURES_2027]) {
+      expect(operationalStatus(d)).toMatch(/^vehicle NOT confirmed/);
+    }
   });
 });
