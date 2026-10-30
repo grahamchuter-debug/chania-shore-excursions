@@ -100,6 +100,36 @@ Confirming from `action_required` force-allocates the seats, so check the confir
   (full refund releases seats). Partial refunds are manual and do not release seats.
 - `refund_failed` (critical): retry the decline or refund in the Dashboard, then resolve the alert.
 
+## Three tours on one supplier pool (staging)
+
+- Products: Ancient Aptera & Old Town (T1), Agia Triada, Prophet Elias & Old Town (T2, Tuesdays) and
+  Falassarna, honey, olive oil & wine (T3, long calls only, staging-only draft page). One tour per date in
+  the 2027 plan; reserve dates are never listed.
+- Vehicles and guides are claimed from a shared pool per date inside the same D1 transaction as the seat
+  hold (migration 0010). A departure is only sellable while it holds its vehicle (and guide where needed)
+  exclusively; the losing checkout of a race gets `RESOURCES_UNAVAILABLE` and no payment is taken. T1/T2
+  need a licensed guide from the first seat; T3 is driver-led and claims the English-speaking guide at 10.
+- Real pools are empty until the supplier confirms vehicles and guides per date in writing
+  (`shared/destinations/chania-resources.ts`). "Up to 6 vehicles and 6 guides a day" is potential, never inventory.
+- Extra sale blocks: `OPENING_TO_VERIFY` (holiday opening not confirmed), `RETURN_BUFFER` (45 min off the
+  ship + itinerary + 2 h must fit the call), `ITINERARY_NOT_CONFIRMED` (T3 provisional timings).
+- Channel exposure (`workers/bookings/src/channels.ts`) is a gate only. Any unverified critical rule blocks a
+  channel; GetYourGuide also needs the minimum secured or owner-approved cancellation terms; Viator needs
+  owner-approved terms. Earlier warnings come only from verified channel deadlines. Nothing is published.
+
+## Private economics and the cost-leak check
+
+- Supplier rates, per-guest costs and channel commissions live only in the gitignored
+  `config/private/chania-tours-economics.json` (public template: `config/chania-tours-economics.example.json`).
+- `node scripts/chania-economics.mjs --out /tmp/<dir>` writes the per-departure tables outside the repo;
+  `--worker-secret` prints the `SUPPLIER_COSTS_JSON` secret (pipe it straight into `wrangler secret put`).
+- `node scripts/cost-leak-check.mjs out` runs in both deploy scripts. It reads the private values (so it
+  fails without the private config), scans the export and every tracked file, and prints matches masked.
+  False positives are handled by context: rates only as money, config values or cents near cost words;
+  small per-guest amounts only as money near admission/tasting/cost words; commissions only near
+  "commission" or a channel name. The single allowlisted public fact is Ancient Aptera's official
+  admission price, and only within the same sentence. Unit-test fixtures use synthetic values.
+
 ## Opening a departure for sale (owner approval required)
 
 In `shared/destinations/chania-departures.ts`, per date:

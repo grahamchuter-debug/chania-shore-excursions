@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AnalyticsEvents, trackEvent } from "@/lib/analytics";
-import { APTERA_BOOKING, BOOKING_RUNTIME, BOOKINGS_API_URL, attributionFrom } from "@/lib/booking-runtime";
+import { BOOKING_RUNTIME, BOOKINGS_API_URL, attributionFrom, type BookingProductRef } from "@/lib/booking-runtime";
 import {
+  bandRange,
   bookingSessionId,
   formatDepartureDate,
   formatMoney,
@@ -24,7 +25,9 @@ import { useLocationSearch } from "@/lib/use-location-search";
 
 type LoadState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; data: Availability };
 
-const CHILD_AGES = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+function agesBetween(min: number, max: number): number[] {
+  return Array.from({ length: Math.max(0, max - min + 1) }, (_, i) => min + i);
+}
 
 const inputClass =
   "mt-1 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-base text-gray-900 shadow-sm focus:border-coastal-600 focus:outline-none focus:ring-2 focus:ring-coastal-500";
@@ -81,7 +84,7 @@ function Stepper({
   );
 }
 
-export function ApteraBookingEngine() {
+export function BookingEngine({ product }: { product: BookingProductRef }) {
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [departureId, setDepartureId] = useState<string>("");
   const [guests, setGuests] = useState<Guests>({ adults: 2, children: 0, infants: 0 });
@@ -93,6 +96,8 @@ export function ApteraBookingEngine() {
   const [ackRequest, setAckRequest] = useState(false);
   const [ackMinimum, setAckMinimum] = useState(false);
   const [ackAdmission, setAckAdmission] = useState(false);
+  const productId = product.productId;
+  const enquiryLink = product.draft ? "/enquire/" : enquiryHref(product.excursionSlug);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const search = useLocationSearch();
@@ -101,7 +106,7 @@ export function ApteraBookingEngine() {
   useEffect(() => {
     const preselect = new URLSearchParams(window.location.search).get("departure");
     let alive = true;
-    fetch(`${BOOKINGS_API_URL}/api/bookings/availability?productId=${encodeURIComponent(APTERA_BOOKING.productId)}`, { cache: "no-store" })
+    fetch(`${BOOKINGS_API_URL}/api/bookings/availability?productId=${encodeURIComponent(productId)}`, { cache: "no-store" })
       .then(async (res) => {
         const data = (await res.json()) as Availability | { ok: false; message?: string };
         if (!alive) return;
@@ -116,7 +121,7 @@ export function ApteraBookingEngine() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [productId]);
 
   const data = load.kind === "ready" ? load.data : null;
   const departure: Departure | undefined = data?.departures.find((d) => d.id === departureId);
@@ -125,7 +130,17 @@ export function ApteraBookingEngine() {
   const decisionHours = data?.operateDecisionHours ?? 72;
   const seats = seatsFor(guests);
   const totalCents = data?.pricing ? quoteCents(data.pricing, guests) : null;
-  const problems = guestProblems(guests, ages, limit);
+  const adultBand = bandRange(data?.ageBands, "adult");
+  const childBand = bandRange(data?.ageBands, "child");
+  const infantBand = bandRange(data?.ageBands, "infant");
+  const childAges = agesBetween(childBand.min, childBand.max ?? childBand.min);
+  const admissionAck = data?.inclusions
+    ? data.inclusions.admissionAcknowledgement
+    : productId === "ancient-aptera-chania-old-town"
+      ? "I understand Ancient Aptera admission is not included and is paid at the site."
+      : null;
+  const needsAdmissionAck = admissionAck != null;
+  const problems = guestProblems(guests, ages, limit, adultBand.min);
 
   function updateGuests(next: Guests) {
     setGuests(next);
@@ -156,13 +171,13 @@ export function ApteraBookingEngine() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          productId: APTERA_BOOKING.productId,
+          productId,
           departureId: departure.id,
-          bookingSessionId: bookingSessionId(window.sessionStorage),
+          bookingSessionId: bookingSessionId(window.sessionStorage, productId),
           guests,
           childrenAges: ages,
           customer: { name, email, phone, operationalNotes: notes || undefined },
-          acknowledgements: { request: ackRequest, minimumNumbers: ackMinimum, admissionExcluded: ackAdmission },
+          acknowledgements: { request: ackRequest, minimumNumbers: ackMinimum, admissionExcluded: needsAdmissionAck ? ackAdmission : false },
           clientDisplayedTotalCents: totalCents,
           attribution: attributionFrom(window.location.search),
         }),
@@ -173,7 +188,7 @@ export function ApteraBookingEngine() {
         setSubmitting(false);
         return;
       }
-      trackEvent(AnalyticsEvents.checkout_started, { productRef: APTERA_BOOKING.productId, departureId: departure.id, seats });
+      trackEvent(AnalyticsEvents.checkout_started, { productRef: productId, departureId: departure.id, seats });
       window.location.assign(json.url);
     } catch {
       setError("We couldn't reach the booking service. No payment was taken — please try again.");
@@ -189,7 +204,7 @@ export function ApteraBookingEngine() {
       <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-5 text-red-900">
         <p>{load.message}</p>
         <p className="mt-2">
-          You can still <Link className="underline" href={enquiryHref(APTERA_BOOKING.excursionSlug)}>send us an enquiry</Link>.
+          You can still <Link className="underline" href={enquiryLink}>send us an enquiry</Link>.
         </p>
       </div>
     );
@@ -248,7 +263,7 @@ export function ApteraBookingEngine() {
         </ul>
         {bookable.length === 0 && (
           <p className="mt-4 rounded-lg bg-gray-50 p-4 text-gray-700" data-testid="no-departures">
-            No 2027 departures are open for online booking yet. <Link className="underline" href={enquiryHref(APTERA_BOOKING.excursionSlug)}>Register interest</Link> and we&apos;ll tell you when your date opens.
+            No 2027 departures are open for online booking yet. <Link className="underline" href={enquiryLink}>Register interest</Link> and we&apos;ll tell you when your date opens.
           </p>
         )}
       </fieldset>
@@ -256,17 +271,22 @@ export function ApteraBookingEngine() {
       <fieldset disabled={!departure}>
         <legend className="font-display text-2xl font-semibold text-gray-900">2. Who&apos;s coming?</legend>
         <p className="mt-2 text-sm text-gray-600">
-          Guided small group, maximum {load.data.maxGroupSize ?? 10} passengers. Everyone takes a seat and pays the seat price, including infants. Child seats are free when you tell us children&apos;s ages.
+          Small group, maximum {load.data.maxGroupSize ?? 10} passengers. Everyone takes a seat and pays for it, including infants. Child seats are free when you tell us children&apos;s ages.
         </p>
+        {load.data.inclusions?.summary && (
+          <p className="mt-2 text-sm text-gray-600" data-testid="inclusions-summary">
+            {load.data.inclusions.summary}
+          </p>
+        )}
         {departure && departure.seatCap != null && departure.seatCap < (load.data.maxGroupSize ?? 10) && (
           <p className="mt-2 text-sm text-gray-600" data-testid="seat-cap-note">
-            This date currently takes up to {departure.seatCap} guests. For a larger party, <Link className="underline" href={enquiryHref(APTERA_BOOKING.excursionSlug)}>ask us</Link>.
+            This date currently takes up to {departure.seatCap} guests. For a larger party, <Link className="underline" href={enquiryLink}>ask us</Link>.
           </p>
         )}
         <div className="mt-4 divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white px-4">
-          <Stepper label="Adults" hint="Age 12+" value={guests.adults} min={1} max={guests.adults + (limit - seats)} onChange={(n) => updateGuests({ ...guests, adults: n })} testId="adults" />
-          <Stepper label="Children" hint="Age 2–11" value={guests.children} min={0} max={guests.children + (limit - seats)} onChange={(n) => updateGuests({ ...guests, children: n })} testId="children" />
-          <Stepper label="Infants" hint="Under 2 (needs a seat)" value={guests.infants} min={0} max={guests.infants + (limit - seats)} onChange={(n) => updateGuests({ ...guests, infants: n })} testId="infants" />
+          <Stepper label="Adults" hint={`Age ${adultBand.min}+`} value={guests.adults} min={1} max={guests.adults + (limit - seats)} onChange={(n) => updateGuests({ ...guests, adults: n })} testId="adults" />
+          <Stepper label="Children" hint={`Age ${childBand.min}–${childBand.max ?? childBand.min}`} value={guests.children} min={0} max={guests.children + (limit - seats)} onChange={(n) => updateGuests({ ...guests, children: n })} testId="children" />
+          <Stepper label="Infants" hint={`Under ${(infantBand.max ?? 1) + 1} (needs a seat)`} value={guests.infants} min={0} max={guests.infants + (limit - seats)} onChange={(n) => updateGuests({ ...guests, infants: n })} testId="infants" />
         </div>
         {guests.children > 0 && (
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
@@ -281,7 +301,7 @@ export function ApteraBookingEngine() {
                   required
                 >
                   <option value="">Select age</option>
-                  {CHILD_AGES.map((n) => (
+                  {childAges.map((n) => (
                     <option key={n} value={n}>
                       {n}
                     </option>
@@ -327,10 +347,12 @@ export function ApteraBookingEngine() {
             {`I understand my booking is provisional: the departure needs at least ${minimum} paying passengers (infants included) and our local partner's confirmation of vehicle and guide. You decide whether it runs no later than ${decisionHours} hours before my ship arrives, and if you cancel for any reason I get a full refund.`}
           </span>
         </label>
-        <label className="flex gap-3 text-sm text-gray-800">
-          <input type="checkbox" className="mt-1 h-5 w-5" checked={ackAdmission} onChange={(e) => setAckAdmission(e.target.checked)} data-testid="ack-admission" />
-          <span>I understand Ancient Aptera admission is not included and is paid at the site.</span>
-        </label>
+        {needsAdmissionAck && (
+          <label className="flex gap-3 text-sm text-gray-800">
+            <input type="checkbox" className="mt-1 h-5 w-5" checked={ackAdmission} onChange={(e) => setAckAdmission(e.target.checked)} data-testid="ack-admission" />
+            <span>{admissionAck}</span>
+          </label>
+        )}
       </fieldset>
 
       <div className="rounded-2xl border border-coastal-100 bg-coastal-50/60 p-5" data-testid="summary">
@@ -368,7 +390,7 @@ export function ApteraBookingEngine() {
         <button
           type="submit"
           className="btn-primary mt-4 w-full disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={!departure || submitting || !ackRequest || !ackMinimum || !ackAdmission || !name || !email || !phone}
+          disabled={!departure || submitting || !ackRequest || !ackMinimum || (needsAdmissionAck && !ackAdmission) || !name || !email || !phone}
           data-testid="pay-button"
         >
           {submitting ? "Opening secure payment…" : "Continue to secure payment"}

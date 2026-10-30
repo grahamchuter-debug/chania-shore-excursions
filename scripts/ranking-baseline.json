@@ -1,5 +1,5 @@
 {
-  "source": "/tmp/chania-baseline-out-e405089",
+  "source": "/tmp/chania-baseline-out-ef52840",
   "pages": {
     "/": {
       "title": "Chania Shore Excursions &amp; Cruise Port Planning",
@@ -243,6 +243,25 @@
       "h1": [
         "Chania Shore Excursions"
       ]
+    },
+    "/shore-excursions/agia-triada-monastery-and-chania/": {
+      "title": "Agia Triada Monastery &amp; Chania Shore Excursion — Editor&#x27;s Choice | Chania Shore Excursions",
+      "metaDescription": "Agia Triada Monastery &amp; Chania — our Editor&#x27;s Choice small-group shore excursion from Souda Bay. Olive-grove countryside, monastery visit and free time in…",
+      "canonical": "https://chaniashoreexcursions.com/shore-excursions/agia-triada-monastery-and-chania/",
+      "robots": "index, follow",
+      "h1": [
+        "Agia Triada Monastery &amp; Chania Small Group Experience"
+      ],
+      "lead": "Agia Triada Monastery &amp; Chania is the shore excursion we would book ourselves on a Souda Bay port day — not because it is ours, but because Western Crete rewards deliberate sequencing. The cruise berth sits in Souda Bay, roughly 20–25 minutes from Chania&#x27;s Venetian Harbour, yet Agia Triada lies in the Akrotiri peninsula olive belt a short drive beyond the city. A guide who tracks your ship&#x27;s all-aboard window and builds honest return buffers matters more here than marketing superlatives about lagoon beaches that geography makes unrealistic on standard calls.",
+      "faqSectionSha256": "2ae9abfb2a0fde76c65be59a8dfa515f688edaafc507a0c3ad363d602a20f569",
+      "jsonLdSha256": {
+        "Organization": "b20b9b131417269c7c814285c1fe6825b6155e83e2c3d0c8682107a41e97d525",
+        "WebSite": "fbc2a9957029b139f1f46bad4d93a5a214a91d61da7bdc10a350202f96fbca6e",
+        "BreadcrumbList": "449650d124ce0a8fe52e3cd3c691411a7a7c98c7298081cbf98301d466ed9fcc",
+        "FAQPage": "9c0e5e022b03cb4a75081378cc7d5b294320c2075e0416b6724378e202e42599",
+        "Article": "2d460cf5ccf118868353161e4a5e2eddbd7846fc35a17248fd0153e193b28488"
+      },
+      "textOutsideRelatedGuidesSha256": "b12630ec49d4c397fb2d989b7e92f1bd94b70d5243fa47ea70f6451e33ec07aa"
     },
     "/shore-excursions/ancient-aptera-excursion/": {
       "title": "Ancient Aptera Shore Excursion from Chania Cruise Port | Chania Shore Excursions",

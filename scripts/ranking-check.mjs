@@ -10,9 +10,14 @@
  *                            other protected element must still be byte-identical. Production checks
  *                            never pass this flag; snapshot refuses it.
  *
- * Every protected page keeps its title, meta description, canonical, robots and H1. The Ancient Aptera
- * excursion additionally keeps its opening paragraph, FAQ section, JSON-LD (except the sitewide
- * TravelAgency block) and all visible text outside the "Related guides" list.
+ * Every protected page keeps its title, meta description, canonical, robots and H1. The bookable
+ * excursions that already rank (Ancient Aptera, Agia Triada) additionally keep their opening paragraph,
+ * FAQ section, JSON-LD (except the sitewide TravelAgency block) and all visible text outside the
+ * "Related guides" list.
+ *
+ * Booking modules are looked for on every exported page: production checks fail on any; staging
+ * checks fail on any outside the pages allowed to carry one (the two excursions above and the
+ * staging-only Falassarna draft).
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,10 +26,15 @@ import { extractPage, htmlRoutes, sha256, stripBookingModules } from "./lib/html
 const ROOT = join(import.meta.dirname, "..");
 const SNAPSHOT = join(ROOT, "scripts/ranking-baseline.json");
 const APTERA = "/shore-excursions/ancient-aptera-excursion/";
+const AGIA_TRIADA = "/shore-excursions/agia-triada-monastery-and-chania/";
+const FALASSARNA_DRAFT = "/shore-excursions/falassarna-beach-honey-olive-oil-wine/";
+const DEEP_PROTECTED = new Set([APTERA, AGIA_TRIADA]);
+const MODULE_ALLOWED = new Set([APTERA, AGIA_TRIADA, FALASSARNA_DRAFT]);
 const PROTECTED = [
   "/",
   "/shore-excursions/",
   APTERA,
+  AGIA_TRIADA,
   "/cruise-port-guide/",
   "/chania-old-town-walking-guide/",
   "/ancient-aptera/",
@@ -40,7 +50,7 @@ function withoutRelatedGuides(text) {
 function rankingElements(route, html) {
   const p = extractPage(html);
   const elements = { title: p.title, metaDescription: p.metaDescription, canonical: p.canonical, robots: p.robots, h1: p.h1 };
-  if (route === APTERA) {
+  if (DEEP_PROTECTED.has(route)) {
     elements.lead = p.lead;
     elements.faqSectionSha256 = p.faqSection && sha256(p.faqSection);
     elements.jsonLdSha256 = Object.fromEntries(p.jsonLd.filter((b) => !SITEWIDE_JSON_LD.has(b.type)).map((b) => [b.type, sha256(b.raw)]));
@@ -57,13 +67,11 @@ const moduleCounts = {};
 function collect(outDir) {
   const pages = {};
   for (const [route, file] of [...htmlRoutes(outDir)].sort(([a], [b]) => a.localeCompare(b))) {
-    if (!isProtected(route)) continue;
     let html = readFileSync(file, "utf8");
-    if (allowBookingModule) {
-      const stripped = stripBookingModules(html);
-      html = stripped.html;
-      if (stripped.count) moduleCounts[route] = stripped.count;
-    }
+    const stripped = stripBookingModules(html);
+    if (stripped.count) moduleCounts[route] = stripped.count;
+    if (!isProtected(route)) continue;
+    if (allowBookingModule) html = stripped.html;
     pages[route] = rankingElements(route, html);
   }
   return pages;
@@ -103,7 +111,8 @@ for (const [route, want] of Object.entries(expected)) {
 }
 for (const route of Object.keys(actual)) if (!expected[route]) failures.push(`${route}: new protected page not in snapshot`);
 for (const route of Object.keys(moduleCounts)) {
-  if (route !== APTERA) failures.push(`${route}: booking module found on a page that must not carry one`);
+  if (!allowBookingModule) failures.push(`${route}: booking module found in a build that must not carry any`);
+  else if (!MODULE_ALLOWED.has(route)) failures.push(`${route}: booking module found on a page that must not carry one`);
 }
 
 const count = Object.keys(expected).length;
@@ -112,8 +121,9 @@ if (failures.length) {
   for (const f of failures) console.error(`  - ${f}`);
   process.exit(1);
 }
-console.log(`Ranking check passed: ${count} protected pages unchanged (title, meta description, canonical, robots, H1; Aptera lead, FAQ, JSON-LD, body text).`);
+console.log(`Ranking check passed: ${count} protected pages unchanged (title, meta description, canonical, robots, H1; Aptera and Agia Triada lead, FAQ, JSON-LD, body text).`);
 if (allowBookingModule) {
-  const n = moduleCounts[APTERA] ?? 0;
-  console.log(`  --allow-booking-module: ${n} booking module element(s) excluded on ${APTERA}; everything else compared strictly.`);
+  for (const route of MODULE_ALLOWED) {
+    console.log(`  --allow-booking-module: ${moduleCounts[route] ?? 0} booking module element(s) excluded on ${route}; everything else compared strictly.`);
+  }
 }

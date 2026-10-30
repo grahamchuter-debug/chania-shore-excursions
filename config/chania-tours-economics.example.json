@@ -1,0 +1,54 @@
+{
+  "_readme": "Copy to config/private/chania-tours-economics.json (gitignored) and fill in the supplier rates, per-guest costs and channel commissions. Never commit real values — this repository is public. scripts/chania-economics.mjs and scripts/cost-leak-check.mjs refuse to run on this example.",
+  "currency": "EUR",
+  "ratesSource": "where the supplier rates came from (written confirmation, date)",
+  "vehicles": {
+    "minivan6": { "label": "6-seat minivan", "seats": 6, "vehicle": null },
+    "sprinter10": { "label": "10-seat Sprinter", "seats": 10, "vehicle": null },
+    "sprinter19": { "label": "19-seat Sprinter (manual only)", "seats": 19, "vehicle": null }
+  },
+  "averagePartySize": 2,
+  "stripe": {
+    "_source": "Measured from Stripe TEST-mode balance transactions (EUR). Re-check against the live plan before launch.",
+    "headline": "International card / Amex",
+    "scenarios": [
+      { "name": "UK card", "percent": 0.015, "fixedPerBooking": 0.25 },
+      { "name": "EEA card", "percent": 0.025, "fixedPerBooking": 0.25 },
+      { "name": "International card / Amex", "percent": 0.0315, "fixedPerBooking": 0.25 }
+    ]
+  },
+  "channels": {
+    "direct": { "status": "verified", "commission": 0 },
+    "viator": { "status": "assumed", "commission": null },
+    "getyourguide": { "status": "assumed", "commission": null }
+  },
+  "commissionSensitivity": [0.2, 0.25, 0.3],
+  "tours": {
+    "ancient-aptera-chania-old-town": {
+      "code": "T1",
+      "name": "Ancient Aptera & Chania Old Town",
+      "retail": { "adult": 154, "child": 154, "infant": 154 },
+      "guide": { "kind": "licensed", "cost": null, "fromSeats": 1 },
+      "perGuest": { "admissionAdult": null, "admissionChild": 0, "admissionInfant": 0, "tastingAdult": 0, "tastingChild": 0, "tastingInfant": 0 },
+      "stagingModel": "customer_payable"
+    },
+    "agia-triada-prophet-elias-old-town": {
+      "code": "T2",
+      "name": "Agia Triada, Prophet Elias & Chania Old Town",
+      "retail": { "adult": 154, "child": 154, "infant": 154 },
+      "guide": { "kind": "licensed", "cost": null, "fromSeats": 1 },
+      "perGuest": { "admissionAdult": null, "admissionChild": null, "admissionInfant": 0, "tastingAdult": 0, "tastingChild": 0, "tastingInfant": 0 },
+      "stagingModel": "included"
+    },
+    "falassarna-honey-olive-oil-wine": {
+      "code": "T3",
+      "name": "Falassarna, honey, olive oil & wine",
+      "retail": { "adult": 139, "child": 129, "infant": 129 },
+      "guide": { "kind": "english", "cost": null, "fromSeats": 10 },
+      "perGuest": { "admissionAdult": 0, "admissionChild": 0, "admissionInfant": 0, "tastingAdult": null, "tastingChild": null, "tastingInfant": 0 },
+      "stagingModel": "included"
+    }
+  },
+  "recommendationTargets": { "directMarginAtMinimum": 0.25, "otaBreakEvenMaxPax": 5, "minimum": 4 },
+  "leakCheck": { "extraDistinctive": [], "extraSmall": [] }
+}

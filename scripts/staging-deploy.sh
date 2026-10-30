@@ -52,10 +52,11 @@ step "Output checks (staging)"
 node scripts/seo-qa.mjs
 node scripts/predeploy-checks.mjs out --target=staging
 node scripts/ranking-check.mjs check out --allow-booking-module
+node scripts/cost-leak-check.mjs out
 
 head="$(git rev-parse --short HEAD)"
 dirty="$([[ -n "$(git status --porcelain)" ]] && echo true || echo false)"
-cmd=(npx wrangler pages deploy out --project-name "$PROJECT" --branch "$STAGING_BRANCH" --commit-hash "$head" --commit-message "STAGING aptera booking (test mode)" --commit-dirty="$dirty")
+cmd=(npx wrangler pages deploy out --project-name "$PROJECT" --branch "$STAGING_BRANCH" --commit-hash "$head" --commit-message "STAGING chania three-tour booking (test mode)" --commit-dirty="$dirty")
 
 step "All checks passed"
 printf 'Preview deploy command:\n '

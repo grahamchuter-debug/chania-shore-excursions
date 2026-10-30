@@ -14,7 +14,7 @@ const cfg = {
   tastingPerSeat: 0,
   averagePartySize: 2,
   stripe: { scenarios: [{ name: "EEA card", percent: 0.02, fixedPerBooking: 0.5 }] },
-  otaCommissions: { rates: [0.25] },
+  otaCommissions: { rates: [0.2] },
   admission: { perSeat: 10, reducedPerSeat: 5, includedInPrice: false },
 };
 
@@ -29,15 +29,15 @@ describe("aptera economics", () => {
   });
 
   it("separates markup on cost from gross margin", () => {
-    const r = row(cfg, { kind: "ota", percent: 0.25 }, "minivan6", 4);
-    expect(r.profit).toBeCloseTo(120);
-    expect(r.markup).toBeCloseTo(120 / 180);
-    expect(r.margin).toBeCloseTo(0.3);
+    const r = row(cfg, { kind: "ota", percent: 0.2 }, "minivan6", 4);
+    expect(r.profit).toBeCloseTo(140);
+    expect(r.markup).toBeCloseTo(140 / 180);
+    expect(r.margin).toBeCloseTo(0.35);
   });
 
   it("finds break-even passengers per vehicle and channel", () => {
     expect(breakEvenPax(cfg, { kind: "direct", percent: 0.02, fixedPerBooking: 0.5 }, "minivan6")).toBe(2);
-    expect(breakEvenPax(cfg, { kind: "ota", percent: 0.25 }, "sprinter19")).toBe(4);
+    expect(breakEvenPax(cfg, { kind: "ota", percent: 0.2 }, "sprinter19")).toBe(4);
   });
 
   it("marks passenger counts above a vehicle's seats instead of pricing them", () => {

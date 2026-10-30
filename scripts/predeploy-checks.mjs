@@ -8,7 +8,8 @@
  *   - no Italian / IT contact details left in the schema
  *   - online booking: /book/ pages are noindex and absent from the sitemap, no Product/Offer price
  *     schema, no supplier name in the output; production builds additionally carry no booking UI,
- *     no TEST departures and no staging API (launching booking requires an approved change here)
+ *     no TEST departures, no staging API and no staging-only draft product page or draft image
+ *     (launching booking or publishing a draft requires an approved change here)
  *
  *   node scripts/predeploy-checks.mjs [outDir]                    production export (default)
  *   node scripts/predeploy-checks.mjs [outDir] --target=staging   Pages preview build with booking in TEST mode
@@ -22,6 +23,11 @@ const ARGS = process.argv.slice(2);
 const OUT = ARGS.find((a) => !a.startsWith("--")) ?? join(ROOT, "out");
 const STAGING = ARGS.includes("--target=staging");
 const PROD_ENDPOINT = "https://wowatour-enquiries.dark-violet-8d91.workers.dev/v1/enquiries";
+
+/** Staging-only draft product pages (never in production, never in the sitemap or enquiry options). */
+const DRAFT_ROUTES = ["/shore-excursions/falassarna-beach-honey-olive-oil-wine/"];
+const BOOKING_PRODUCT_IDS = ["ancient-aptera-chania-old-town", "agia-triada-prophet-elias-old-town", "falassarna-honey-olive-oil-wine"];
+const TEST_DEPARTURE_ID = /TEST-(?:[A-Z]{3}-)?20\d\d-\d\d-\d\d/;
 
 const results = [];
 const check = (ok, msg) => results.push({ ok, msg });
@@ -49,7 +55,7 @@ const form = enquire.match(/<form[^>]*>[\s\S]*?<\/form>/)?.[0] ?? "";
 check(form && !/mailto:/i.test(form.match(/<form[^>]*>/)[0]) && /method="post"/.test(form), "/enquire/: form has no mailto action and uses method=post");
 const names = [...form.matchAll(/<(?:input|textarea|select)[^>]*\sname="([^"]+)"/g)].map((m) => m[1]);
 for (const field of ["name", "email", "productRef", "message", "website"]) check(names.includes(field), `/enquire/: field "${field}" is named and submitted`);
-const excursionRoutes = [...routes.keys()].filter((r) => /^\/shore-excursions\/[^/]+\/$/.test(r));
+const excursionRoutes = [...routes.keys()].filter((r) => /^\/shore-excursions\/[^/]+\/$/.test(r) && !DRAFT_ROUTES.includes(r));
 const optionValues = [...form.matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]);
 const slugs = excursionRoutes.map((r) => r.split("/")[2]).sort();
 check(
@@ -106,14 +112,33 @@ const denied = existsSync(DENYLIST)
 const commercialKeys = /supplierReferenceNotes|pendingCommercialRules|priceApproval/;
 const leaks = [...allHtml, js].some((h) => commercialKeys.test(h) || denied.some((term) => h.toLowerCase().includes(term.toLowerCase())));
 check(!leaks, `no supplier commercial notes${denied.length ? ` or denylisted supplier names (${denied.length})` : ""} in pages or client JS`);
+for (const route of DRAFT_ROUTES) check(!sitemap.includes(route), `sitemap.xml: draft ${route} not listed`);
+const draftLinks = [...routes]
+  .filter(([r]) => !DRAFT_ROUTES.includes(r) && !r.startsWith("/book/"))
+  .filter(([, f]) => DRAFT_ROUTES.some((d) => readFileSync(f, "utf8").includes(`href="${d}"`) || readFileSync(f, "utf8").includes(`href="${d.slice(0, -1)}"`)))
+  .map(([r]) => r);
+check(draftLinks.length === 0, `no published page links to a draft product page${draftLinks.length ? `: ${draftLinks.join(", ")}` : ""}`);
 if (STAGING) {
+  const AGIA_HTML = read("shore-excursions/agia-triada-monastery-and-chania/index.html");
   check(APTERA_HTML.includes('data-booking-module="panel"') && APTERA_HTML.includes('data-booking-module="cta"'), "staging: Aptera page carries the booking panel and Book now link");
-  check(bookRoutes.includes("/book/ancient-aptera-chania-old-town/") && bookRoutes.includes("/book/ancient-aptera-chania-old-town/received/"), "staging: booking and received pages exported");
+  check(AGIA_HTML.includes('data-booking-module="panel"') && AGIA_HTML.includes('data-booking-module="cta"'), "staging: Agia Triada page carries the booking panel and Book now link");
+  for (const id of BOOKING_PRODUCT_IDS) {
+    check(bookRoutes.includes(`/book/${id}/`) && bookRoutes.includes(`/book/${id}/received/`), `staging: /book/${id}/ booking and received pages exported`);
+  }
+  for (const route of DRAFT_ROUTES) {
+    const exists = routes.has(route);
+    const html = exists ? read(route.slice(1) + "index.html") : "";
+    check(exists && /<meta name="robots" content="noindex, nofollow"\/>/.test(html) && html.includes('data-testid="draft-banner"'), `staging: draft ${route} exported, noindex, nofollow, with the draft banner`);
+  }
 } else {
   check(allHtml.every((h) => !h.includes("data-booking-module")), "production: no booking UI on any page (booking runtime off)");
   check(bookRoutes.length === 0, "production: no /book/ pages exported (booking runtime off)");
-  check(!/TEST-20\d\d-\d\d-\d\d/.test(js) && allHtml.every((h) => !/TEST-20\d\d-\d\d-\d\d/.test(h)), "production: no TEST departures in pages or client JS");
+  check(!TEST_DEPARTURE_ID.test(js) && allHtml.every((h) => !TEST_DEPARTURE_ID.test(h)), "production: no TEST departures in pages or client JS");
   check(!/chania-bookings-staging|ALLOW_NON_PRODUCTION/.test(js), "production: client JS has no staging bookings API");
+  const draftSlugs = DRAFT_ROUTES.map((r) => r.split("/")[2]);
+  check(DRAFT_ROUTES.every((r) => !routes.has(r)), "production: no staging-only draft product page exported");
+  check(!existsSync(join(OUT, "images/drafts")), "production: no draft images exported");
+  check(allHtml.every((h) => draftSlugs.every((d) => !h.includes(d))) && draftSlugs.every((d) => !js.includes(d)), "production: draft product slugs appear in no page or client JS");
 }
 
 for (const r of results) console.log(`[${r.ok ? "PASS" : "FAIL"}] ${r.msg}`);

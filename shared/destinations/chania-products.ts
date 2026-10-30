@@ -33,13 +33,13 @@ export const FALASSARNA_PRODUCT_ID = "falassarna-honey-olive-oil-wine";
 
 /** PROPOSED seat price (EUR), top of the owner's suggested range; not approved. */
 export const AGIA_TRIADA_SEAT_PRICE_EUR = 154;
-/** PROPOSED prices (EUR); under-18s skip the wine tasting and get a non-alcoholic alternative. Not approved. */
+/** PROPOSED prices (EUR); under-18s skip the wine tasting (any non-alcoholic alternative is to be agreed with the venue). Not approved. */
 export const FALASSARNA_ADULT_PRICE_EUR = 139;
 export const FALASSARNA_CHILD_PRICE_EUR = 129;
 
 /**
  * Falassarna: serving alcohol to under-18s is prohibited in Greece (Law 3730/2008 Art. 4 as replaced
- * by Law 5216/2025 Art. 5), so the adult band starts at 18 and 2–17s get the non-alcoholic alternative.
+ * by Law 5216/2025 Art. 5), so the adult band starts at 18 and 2–17s skip the wine tasting.
  */
 export const FALASSARNA_AGE_BANDS: readonly AgeBand[] = [
   { id: "adult", label: "Adults (18+)", minAge: 18, maxAge: null, pricingStatus: "priced" },
@@ -184,7 +184,7 @@ export const CHANIA_BOOKING_PRODUCTS: readonly BookableProductConfig[] = [
     schedulePortSlug: "chania",
     pendingCommercialRules: [
       "Adult and under-18 prices are PROPOSED and unapproved; public payment stays off until approved.",
-      "Tastings included. Wine tasting is for adults 18+ only; under-18s get a non-alcoholic alternative at a lower price.",
+      "Tastings included. Wine tasting is for adults 18+ only; under-18s join the honey and olive oil tasting at a lower price.",
       "Driver-led below 10 passengers (no licensed guiding promised); an English-speaking guide joins at 10.",
       "Duration 6h00–6h40 is PROVISIONAL until the supplier sends a timed itinerary with venue transfer times.",
     ],
@@ -278,7 +278,7 @@ export const CHANIA_TOUR_INCLUSIONS: Readonly<Record<string, TourInclusions>> = 
   [FALASSARNA_PRODUCT_ID]: {
     paidOnSite: false,
     checkoutAcknowledgement: null,
-    summary: "Honey and olive oil tasting included for everyone; wine tasting for adults 18+ only, with a non-alcoholic alternative for under-18s.",
+    summary: "Honey and olive oil tasting included for everyone. Wine tasting is for adults 18+ only (Greek law); under-18s join the honey and olive oil tasting and pay the lower child price.",
   },
 };
 

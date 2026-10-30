@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AnalyticsEvents, trackEvent } from "@/lib/analytics";
-import { APTERA_BOOKING, BOOKINGS_API_URL } from "@/lib/booking-runtime";
+import { BOOKINGS_API_URL, type BookingProductRef } from "@/lib/booking-runtime";
 import { formatDepartureDate, formatMoney, resetBookingSession } from "@/lib/booking-client";
 import { useLocationSearch } from "@/lib/use-location-search";
 
@@ -32,7 +32,7 @@ type View =
 const MAX_POLLS = 15;
 const POLL_MS = 2000;
 
-export function BookingReceived() {
+export function BookingReceived({ product }: { product: BookingProductRef }) {
   const [view, setView] = useState<View>({ kind: "checking" });
   const search = useLocationSearch();
   const reference = new URLSearchParams(search).get("ref");
@@ -60,16 +60,16 @@ export function BookingReceived() {
         if (!data.ok) throw new Error("verify failed");
         if (data.stripePaid && !paidTracked) {
           paidTracked = true;
-          trackEvent(AnalyticsEvents.payment_succeeded, { productRef: APTERA_BOOKING.productId, departureId: data.departureId ?? undefined, seats: data.seats ?? undefined });
+          trackEvent(AnalyticsEvents.payment_succeeded, { productRef: product.productId, departureId: data.departureId ?? undefined, seats: data.seats ?? undefined });
         }
         if (data.bookingFinalised) {
           trackEvent(AnalyticsEvents.booking_confirmed, {
-            productRef: APTERA_BOOKING.productId,
+            productRef: product.productId,
             departureId: data.departureId ?? undefined,
             seats: data.seats ?? undefined,
             status: data.status ?? undefined,
           });
-          resetBookingSession(window.sessionStorage);
+          resetBookingSession(window.sessionStorage, product.productId);
           setView({ kind: "received", data });
           return;
         }
@@ -90,7 +90,7 @@ export function BookingReceived() {
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, []);
+  }, [product.productId]);
 
   if (missingParams) {
     return (
@@ -109,7 +109,7 @@ export function BookingReceived() {
       <div className="rounded-xl border border-gray-200 bg-gray-50 p-6" data-testid="received-unpaid">
         <h2 className="text-xl font-semibold text-gray-900">Payment not completed</h2>
         <p className="mt-2 text-gray-700">We haven&apos;t received a payment for this booking, so no money has been taken.</p>
-        <Link className="btn-primary mt-4 inline-flex" href={APTERA_BOOKING.bookingPath}>Back to booking</Link>
+        <Link className="btn-primary mt-4 inline-flex" href={product.bookingPath}>Back to booking</Link>
       </div>
     );
   }

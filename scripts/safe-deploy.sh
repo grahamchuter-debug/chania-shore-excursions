@@ -11,7 +11,7 @@
 #                    (e.g. /tmp/chania-baseline-out-e405089); skipped with a warning when unset
 #
 # Steps, stopping at the first failure: clean tree on EXPECTED_BRANCH -> npm ci -> lint, typecheck,
-# unit tests -> build -> tree still clean -> seo-qa, predeploy checks, ranking check -> diff vs baseline.
+# unit tests -> build -> tree still clean -> seo-qa, predeploy checks, ranking check, cost-leak check -> diff vs baseline.
 set -euo pipefail
 
 PROJECT="chania-shore-excursions"
@@ -55,6 +55,7 @@ step "Output checks"
 node scripts/seo-qa.mjs
 node scripts/predeploy-checks.mjs
 node scripts/ranking-check.mjs check
+node scripts/cost-leak-check.mjs out
 
 step "Diff against the live baseline"
 if [[ -n "${BASELINE_OUT:-}" ]]; then

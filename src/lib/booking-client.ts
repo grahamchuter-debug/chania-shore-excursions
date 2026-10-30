@@ -30,6 +30,8 @@ export type Departure = {
   seatCap?: number;
 };
 
+export type AgeBandInfo = { id: string; label: string; minAge: number | null; maxAge: number | null };
+
 export type Availability = {
   ok: true;
   productId: string;
@@ -40,8 +42,17 @@ export type Availability = {
   maxGroupSize?: number;
   minimumPaidSeats: number;
   operateDecisionHours?: number;
+  ageBands?: AgeBandInfo[];
+  inclusions?: { summary: string; admissionAcknowledgement: string | null };
   departures: Departure[];
 };
+
+/** Age range for a band from the API, falling back to the original adult 12+ / child 2–11 / infant 0–1. */
+export function bandRange(bands: AgeBandInfo[] | undefined, id: "adult" | "child" | "infant"): { min: number; max: number | null } {
+  const fallback = { adult: { min: 12, max: null }, child: { min: 2, max: 11 }, infant: { min: 0, max: 1 } }[id];
+  const band = bands?.find((b) => b.id === id);
+  return band ? { min: band.minAge ?? fallback.min, max: band.maxAge ?? null } : fallback;
+}
 
 export const seatsFor = (g: Guests) => g.adults + g.children + g.infants;
 
@@ -76,9 +87,9 @@ export function seatLimit(d: Departure | undefined, maxPerBooking: number): numb
   return Math.min(maxPerBooking, d.seatsRemaining);
 }
 
-export function guestProblems(g: Guests, ages: (number | null)[], limit: number): string[] {
+export function guestProblems(g: Guests, ages: (number | null)[], limit: number, adultMinAge = 12): string[] {
   const problems: string[] = [];
-  if (g.adults < 1) problems.push("Every booking needs at least one adult (12+).");
+  if (g.adults < 1) problems.push(`Every booking needs at least one adult (${adultMinAge}+).`);
   if (seatsFor(g) > limit) problems.push(`This departure can take ${limit} more guest${limit === 1 ? "" : "s"} at most.`);
   if (ages.length !== g.children || ages.some((a) => a == null)) problems.push("Please choose each child's age.");
   return problems;
@@ -101,15 +112,21 @@ export function statusLabel(d: Departure): string {
 
 const SESSION_KEY = "chania-aptera-booking-session";
 
-/** One id per browser tab: lets the API replace an abandoned checkout instead of holding seats twice. */
-export function bookingSessionId(storage: Pick<Storage, "getItem" | "setItem"> | null): string {
-  const existing = storage?.getItem(SESSION_KEY);
+/** Aptera keeps its original key; other products get their own so their checkouts never replace each other. */
+function sessionKey(productId?: string): string {
+  return !productId || productId === "ancient-aptera-chania-old-town" ? SESSION_KEY : `chania-booking-session:${productId}`;
+}
+
+/** One id per browser tab and product: lets the API replace an abandoned checkout instead of holding seats twice. */
+export function bookingSessionId(storage: Pick<Storage, "getItem" | "setItem"> | null, productId?: string): string {
+  const key = sessionKey(productId);
+  const existing = storage?.getItem(key);
   if (existing) return existing;
   const id = `wbs-${crypto.randomUUID()}`;
-  storage?.setItem(SESSION_KEY, id);
+  storage?.setItem(key, id);
   return id;
 }
 
-export function resetBookingSession(storage: Pick<Storage, "removeItem"> | null): void {
-  storage?.removeItem(SESSION_KEY);
+export function resetBookingSession(storage: Pick<Storage, "removeItem"> | null, productId?: string): void {
+  storage?.removeItem(sessionKey(productId));
 }

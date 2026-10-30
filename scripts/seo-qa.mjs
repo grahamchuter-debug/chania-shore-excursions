@@ -42,6 +42,9 @@ if (!existsSync(OUT)) {
   pass("Production build output (out/) exists");
 }
 
+/** Staging-only draft product pages: must be noindex (production output prunes them). */
+const DRAFT_ROUTES = ["/shore-excursions/falassarna-beach-honey-olive-oil-wine/"];
+
 const htmlFiles = walkHtml(OUT);
 const noindexPages = [];
 const indexedPages = [];
@@ -55,8 +58,11 @@ for (const file of htmlFiles) {
   const isBookingFlow = /^\/book\/[a-z0-9-]+\/(received\/)?$/.test(rel);
   if (isNoindex) noindexPages.push(rel);
   else if (!is404) indexedPages.push(rel);
+  const isDraft = DRAFT_ROUTES.includes(rel);
   if (isBookingFlow && !isNoindex) fail(`Booking page must be noindex: ${rel}`);
-  if (isNoindex && !isLegal && !is404 && !isBookingFlow) {
+  if (isDraft && !isNoindex) fail(`Draft product page must be noindex: ${rel}`);
+  if (isDraft && isNoindex) pass(`Staging draft page is noindex: ${rel}`);
+  if (isNoindex && !isLegal && !is404 && !isBookingFlow && !isDraft) {
     fail(`Unexpected noindex on public page: ${rel}`);
   }
 }
@@ -178,7 +184,7 @@ if (homeHtml.includes('property="og:title"') && homeHtml.includes('property="og:
   fail("Open Graph metadata missing on homepage");
 }
 
-info("Intentional noindex pages: /privacy/, /terms/, /book/<slug>/ and /book/<slug>/received/, 404/not-found");
+info("Intentional noindex pages: /privacy/, /terms/, /book/<slug>/ and /book/<slug>/received/, staging-only draft product pages, 404/not-found");
 info("Intentional redirects: www→non-www, http→https via Cloudflare + _redirects");
 
 console.log("\n=== SEO QA Report ===\n");
