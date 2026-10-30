@@ -35,6 +35,7 @@ step "Booking runtime"
 runtime="${NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME:-off}"
 [[ "$runtime" != "test" ]] || fail "NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=test is a staging build; unset it for production"
 [[ -z "${ALLOW_NON_PRODUCTION_BOOKING_BUILD:-}" ]] || fail "ALLOW_NON_PRODUCTION_BOOKING_BUILD is set; unset it for production"
+[[ -z "${NEXT_PUBLIC_ENQUIRY_ENDPOINT:-}" ]] || fail "NEXT_PUBLIC_ENQUIRY_ENDPOINT is set; production uses the built-in enquiry endpoint"
 echo "online booking runtime: $runtime"
 
 step "Install (npm ci)"

@@ -12,10 +12,11 @@ export function ApteraBookingModule() {
       <h2 className="font-display text-xl font-bold text-gray-900">Book this excursion online</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-gray-700">
         <li>Departs Souda Cruise Port on selected 2027 cruise dates; about 5 hours.</li>
-        <li>Small group: up to 6 guests per Mercedes minivan. Everyone needs a seat, including infants.</li>
+        <li>Guided small group, maximum 10 passengers. Everyone takes a seat, including infants.</li>
         <li>Child seats are free when you give children&apos;s ages when booking.</li>
-        <li>Ancient Aptera admission is not included and is paid at the site. The site is closed on Tuesdays.</li>
-        <li>Each departure needs a minimum number of guests. You pay when you book; if your departure can&apos;t be confirmed, you get a full refund.</li>
+        <li>Ancient Aptera admission is not included: you pay at the site (currently €10, reduced €5; 2027 prices not yet published). The site is closed on Tuesdays.</li>
+        <li>We plan the return around your ship&apos;s published all-aboard time but cannot guarantee it against delays; your cruise line&apos;s all-aboard time always applies.</li>
+        <li>Each departure needs at least 4 paying passengers. You pay when you book and your place is provisional until we confirm it; if we cancel for any reason, you get a full refund.</li>
       </ul>
       <AttributedLink
         href={APTERA_BOOKING.bookingPath}

@@ -131,7 +131,7 @@ export function BookingReceived() {
 
   return (
     <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6" role="status" data-testid={view.kind === "received" ? "received-ok" : "received-finalising"}>
-      <p className="text-sm font-semibold uppercase tracking-wide text-emerald-800">Payment received · Not yet confirmed</p>
+      <p className="text-sm font-semibold uppercase tracking-wide text-emerald-800">Payment received · Provisional, not yet confirmed</p>
       <h2 className="mt-2 text-2xl font-semibold text-gray-900">
         {view.kind === "received" ? "Thank you — we've received your booking request" : "Payment received — finalising your booking…"}
       </h2>
@@ -168,11 +168,11 @@ export function BookingReceived() {
         )}
       </dl>
       <div className="mt-5 space-y-2 text-gray-800">
-        <p>Your payment receipt and booking acknowledgement are on their way by email. This is not yet a confirmation of your excursion.</p>
+        <p>We&apos;ve emailed your booking acknowledgement with your payment details. Your booking is provisional: this is not yet a confirmation of your excursion.</p>
         <p>
-          The departure runs once the minimum number of guests is reached and our local partner confirms the vehicle and guide. We&apos;ll email you when your places are confirmed, with the meeting point and joining instructions.
+          The departure runs once it has at least 4 paying passengers and our local partner confirms the vehicle and guide. We&apos;ll email you when your places are confirmed, with the meeting point and joining instructions. Please don&apos;t rely on any other arrangements until then.
         </p>
-        <p>If your departure can&apos;t be confirmed, the full amount you paid is refunded to your card.</p>
+        <p>If we cancel the departure for any reason, including too few passengers, the full amount you paid is refunded to your card.</p>
       </div>
     </div>
   );

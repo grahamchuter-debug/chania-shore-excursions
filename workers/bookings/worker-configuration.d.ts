@@ -46,6 +46,14 @@ interface __BaseEnv_Env {
 	EMAIL_TEST_REDIRECT?: string;
 	/** Internal inbox for ops alerts. */
 	OPS_ALERT_EMAIL?: string;
+	/** Private supplier cost model (JSON). Set via `wrangler secret`; never commit, never expose publicly. */
+	SUPPLIER_COSTS_JSON?: string;
+	/** "off" (default): Checkout charges EUR only. "account_default": use the Dashboard Adaptive Pricing setting. */
+	STRIPE_ADAPTIVE_PRICING?: string;
+	/** Optional card statement suffix (max 12 chars). Only enable once the account has a shortened descriptor prefix. */
+	STRIPE_STATEMENT_DESCRIPTOR_SUFFIX?: string;
+	/** Exact card-statement text shown in customer emails; leave unset until verified on a real charge. */
+	STATEMENT_DESCRIPTOR_DISPLAY?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

@@ -15,6 +15,17 @@ import { formatMajorMoneyForEmail } from "../logic";
 import { confirmBooking, declineBooking, guestsFromBooking } from "../operator-actions";
 import { listOperatorAudit, recordOperatorAudit, type OperatorAuditRow } from "../operator-tokens";
 import { decryptPassengers } from "../passenger-crypto";
+import { listOpenAlerts } from "../alerts";
+import { scheduledProduct, findDeparture } from "../catalogue";
+import { departurePaidSummary, getAllocation } from "../inventory";
+import { projectDeparture, supplierCosts, vehicleFormFieldsHtml, vehicleStatusRows } from "../vehicles";
+import { APTERA_PRODUCT_ID } from "../../../../shared/destinations/chania-products";
+import {
+  VEHICLE_LABELS,
+  departureCapacity,
+  type DepartureConfig,
+  type VehicleKey,
+} from "../../../../shared/world-booking/departures";
 
 const REFERENCE_PATTERN = /^[A-Z0-9][A-Z0-9-]{3,39}$/;
 
@@ -68,7 +79,7 @@ function securityHeaders(): Record<string, string> {
 
 function htmlPage(title: string, body: string, actor: string | null, status = 200): Response {
   const signedIn = actor
-    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
+    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/admin/departures">Departures &amp; alerts</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
     : "";
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -361,6 +372,79 @@ function bookingDetails(booking: BookingRow, guestsLabel: string, amountLabel: s
   return `<dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
 }
 
+function money(cents: number | null): string {
+  return cents == null ? "not set" : `€${(cents / 100).toFixed(2)}`;
+}
+
+function vehicleName(vehicle: string | null | undefined): string {
+  return vehicle && vehicle in VEHICLE_LABELS ? VEHICLE_LABELS[vehicle as VehicleKey] : "none";
+}
+
+/** Admin only: allocation, per-size confirmation status, supplier cost and projected gross profit. */
+async function departurePanel(env: Env, departure: DepartureConfig, booking?: BookingRow): Promise<string> {
+  const allocation = await getAllocation(env, departure.id);
+  const summary = await departurePaidSummary(env, departure.id);
+  const costs = supplierCosts(env);
+  const projection = projectDeparture(summary, costs);
+  const rows: Array<[string, string]> = [
+    ["Departure", `${departure.id} · ${departure.date} · ${departure.shipName}`],
+    ["Seat cap online", `${departureCapacity(departure)}`],
+    ["Seats taken (paid + holds)", `${allocation?.occupied_seats ?? 0} → ${vehicleName(allocation?.vehicle)}`],
+    ["Paid seats", `${summary.paidSeats} → ${vehicleName(allocation?.paid_vehicle)}`],
+    ...vehicleStatusRows(departure),
+    ["Supplier cost (allocated, admin only)", costs ? money(projection.supplierCostCents) : "cost model not configured"],
+    ["Revenue paid", money(summary.revenueCents)],
+    ["Est. Stripe fees", costs ? money(projection.stripeFeesCents) : "not set"],
+    ["Projected gross profit", money(projection.grossProfitCents)],
+  ];
+  if (booking?.supplier_vehicle) rows.push(["Vehicle confirmed on this booking", vehicleName(booking.supplier_vehicle)]);
+  return `<div class="card"><h2>Departure &amp; vehicle</h2><dl>${rows
+    .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
+    .join("")}</dl></div>`;
+}
+
+async function departuresPage(env: Env, actor: string): Promise<Response> {
+  const scheduled = scheduledProduct(env, APTERA_PRODUCT_ID);
+  const costs = supplierCosts(env);
+  const rows: string[] = [];
+  for (const d of scheduled?.departures ?? []) {
+    const allocation = await getAllocation(env, d.id);
+    const summary = await departurePaidSummary(env, d.id);
+    const projection = projectDeparture(summary, costs);
+    rows.push(`<tr>
+      <td class="mono">${escapeHtml(d.id)}</td>
+      <td>${escapeHtml(d.date)}<br><span class="small">${escapeHtml(d.shipName)}</span></td>
+      <td>${departureCapacity(d)}</td>
+      <td>${allocation?.occupied_seats ?? 0} / ${summary.paidSeats}</td>
+      <td>${escapeHtml(vehicleName(allocation?.paid_vehicle ?? allocation?.vehicle))}</td>
+      <td>${escapeHtml(d.supplier.vehicles.minivan6)} / ${escapeHtml(d.supplier.vehicles.sprinter10)} / manual</td>
+      <td>${escapeHtml(d.supplier.guide)}${d.supplier.guideReservationVerified ? "" : " (unverified)"}</td>
+      <td>${escapeHtml(costs ? money(projection.supplierCostCents) : "not set")}</td>
+      <td>${escapeHtml(money(projection.grossProfitCents))}</td>
+    </tr>`);
+  }
+  const alerts = await listOpenAlerts(env, 100);
+  const alertRows = alerts
+    .map(
+      (a) => `<tr><td class="mono">${escapeHtml(a.created_at.replace("T", " ").slice(0, 16))}</td><td>${escapeHtml(a.severity)}</td><td>${escapeHtml(a.kind)}</td><td>${escapeHtml(a.departure_id ?? a.booking_reference ?? "")}</td><td>${escapeHtml(a.message)}</td></tr>`,
+    )
+    .join("");
+  return htmlPage(
+    "Departures",
+    `<div class="card">
+      <div class="eyebrow">Chania booking admin</div>
+      <h1>Departures &amp; vehicles</h1>
+      <p class="muted">Admin only. Supplier costs come from a private Worker secret and are never shown to customers. Cap: 10 if the 10-seat Sprinter is confirmed or guaranteed, 6 if only the minivan is confirmed, otherwise 0.</p>
+      <div class="table-scroll"><table><thead><tr><th>Departure</th><th>Date / ship</th><th>Cap</th><th>Taken / paid</th><th>Vehicle (paid)</th><th>Minivan 6 / Sprinter 10 / 19</th><th>Guide</th><th>Supplier cost</th><th>Projected GP</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+    </div>
+    <div class="card">
+      <h2>Open alerts</h2>
+      ${alertRows ? `<div class="table-scroll"><table><thead><tr><th>When (UTC)</th><th>Severity</th><th>Kind</th><th>Departure / booking</th><th>Message</th></tr></thead><tbody>${alertRows}</tbody></table></div>` : `<p class="muted">No open alerts.</p>`}
+    </div>`,
+    actor,
+  );
+}
+
 async function bookingPage(reference: string, url: URL, env: Env, actor: string): Promise<Response> {
   const booking = await getBookingByReference(env, reference);
   if (!booking) return errorPage("Booking not found", `No booking with reference ${reference}.`, 404, actor);
@@ -394,6 +478,8 @@ async function bookingPage(reference: string, url: URL, env: Env, actor: string)
     ? `<div class="panel panel-danger"><strong>${escapeHtml(PAST_DATE_FLAG)}.</strong> This tour date has passed and the booking was never confirmed or declined. Check with the supplier and the customer whether the excursion went ahead before choosing an action.</div>`
     : "";
   const passengersHtml = await passengersSection(booking, env, actor);
+  const departure = booking.departure_id ? findDeparture(env, booking.departure_id) : undefined;
+  const departureHtml = departure ? await departurePanel(env, departure, booking) : "";
   const auditEntries = await listOperatorAudit(env, booking.booking_reference, 25);
 
   const actionsHtml = isAwaitingDecision(booking)
@@ -403,6 +489,7 @@ async function bookingPage(reference: string, url: URL, env: Env, actor: string)
          <form method="POST" action="${path}/confirm">
            <label class="small" for="supplierReference">Supplier confirmation reference</label>
            <input id="supplierReference" name="supplierReference" maxlength="120" autocomplete="off" required>
+           ${vehicleFormFieldsHtml()}
            <button class="btn btn-primary" type="submit">Confirm booking</button>
          </form>
          <a class="btn btn-danger" href="${path}?step=decline">Decline &amp; refund…</a>
@@ -419,6 +506,7 @@ async function bookingPage(reference: string, url: URL, env: Env, actor: string)
       <div class="badge">${escapeHtml(statusLabel(booking))}</div>
       ${bookingDetails(booking, guestsLabel, amountLabel)}
     </div>
+    ${departureHtml}
     <div class="card">${passengersHtml}</div>
     <div class="card">${actionsHtml}</div>
     <div class="card">${auditSection(auditEntries)}</div>`,
@@ -444,7 +532,11 @@ async function handleAction(
   const ctx = { source: "access" as const, actor };
   if (action === "confirm") {
     const form = await readForm(request);
-    const result = await confirmBooking(env, reference, ctx, { supplierReference: form.get("supplierReference") });
+    const result = await confirmBooking(env, reference, ctx, {
+      supplierReference: form.get("supplierReference"),
+      vehicle: form.get("vehicle"),
+      largeVehicleConsent: form.get("largeVehicleConsent") === "yes",
+    });
     if (!result.ok) return errorPage("Could not confirm", result.message, result.httpStatus, actor);
     return redirect(`${bookingPath(reference)}?notice=${result.duplicate ? "duplicate" : "confirmed"}`);
   }
@@ -479,6 +571,7 @@ export async function handleAdminRequest(request: Request, env: Env): Promise<Re
   if (request.method === "GET") {
     if (path === "/admin") return redirect("/admin/bookings");
     if (path === "/admin/bookings") return searchPage(url, env, actor);
+    if (path === "/admin/departures") return departuresPage(env, actor);
     const match = path.match(/^\/admin\/bookings\/([^/]+)$/);
     if (match) {
       const reference = normaliseReference(match[1]!);

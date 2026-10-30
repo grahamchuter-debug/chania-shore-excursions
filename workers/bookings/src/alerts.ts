@@ -20,7 +20,11 @@ export type AlertKind =
   | "minimum_not_met_at_cutoff"
   | "booking_fulfilment_failed"
   | "refund_failed"
-  | "cutoff_reached_unconfirmed";
+  | "cutoff_reached_unconfirmed"
+  | "vehicle_allocation_changed"
+  | "sprinter_not_confirmed"
+  | "below_minimum_warning"
+  | "projected_loss";
 
 type AlertEnv = { DB: D1Database; OPS_ALERT_EMAIL?: string; PAYMENTS_MODE?: string };
 
@@ -50,6 +54,14 @@ const NEXT_STEP: Partial<Record<AlertKind, string>> = {
     "Minimum numbers were not reached by the cutoff. Either run the departure anyway (confirm each booking) or decline each booking, which refunds in full.",
   booking_fulfilment_failed: "Payment may be taken without the booking being marked paid. Check Stripe and D1.",
   refund_failed: "A refund could not be created. Refund manually in Stripe and record it.",
+  vehicle_allocation_changed:
+    "Update the vehicle on the supplier booking (6-seat minivan for 1–6, 10-seat Sprinter for 7–10). No supplier message is sent automatically.",
+  sprinter_not_confirmed:
+    "Get the 10-seat Sprinter confirmed in writing for this date, or decline the bookings that do not fit the 6-seat minivan (full refund). Never move to the 19-seat vehicle without customer consent.",
+  below_minimum_warning:
+    "Early warning only. Decide by the run/cancel point whether to run the departure anyway; if cancelled, decline each booking to refund in full.",
+  projected_loss:
+    "Early warning only. Review the departure economics; running at a loss is an owner decision.",
 };
 
 export async function raiseOpsAlert(env: AlertEnv, alert: OpsAlertInput): Promise<boolean> {

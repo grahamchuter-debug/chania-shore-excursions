@@ -5,6 +5,7 @@ import { getBookingByReference, type BookingRow } from "../db";
 import { formatMajorMoneyForEmail } from "../logic";
 import { departureRows } from "../notify";
 import { confirmBooking, declineBooking, guestsFromBooking } from "../operator-actions";
+import { vehicleFormFieldsHtml } from "../vehicles";
 import {
   consumeOperatorReviewToken,
   validateOperatorReviewToken,
@@ -240,7 +241,8 @@ export async function handleOperatorReviewPage(request: Request, env: Env): Prom
         <input type="hidden" name="t" value="${escapeHtml(token)}">
         <input type="hidden" name="action" value="confirm">
         <label class="label" for="supplierReference">Supplier confirmation reference</label>
-        <input id="supplierReference" name="supplierReference" maxlength="120" autocomplete="off" style="display:block;margin:6px 0 14px;padding:8px;width:100%;max-width:320px;">
+        <input id="supplierReference" name="supplierReference" maxlength="120" autocomplete="off" required style="display:block;margin:6px 0 14px;padding:8px;width:100%;max-width:320px;">
+        ${vehicleFormFieldsHtml("display:block;margin:6px 0 14px;padding:8px;")}
         <button class="btn btn-primary" type="submit">Yes — confirm booking</button>
         <a class="btn btn-secondary" href="/operator/review?ref=${encodeURIComponent(reference)}&amp;t=${encodeURIComponent(token)}">Back</a>
       </form>`,
@@ -307,7 +309,11 @@ export async function handleOperatorReviewAction(request: Request, env: Env): Pr
   const ctx = { source: "token" as const, tokenId: validation.tokenId };
   const result =
     action === "confirm"
-      ? await confirmBooking(env, reference, ctx, { supplierReference: form.get("supplierReference") })
+      ? await confirmBooking(env, reference, ctx, {
+          supplierReference: form.get("supplierReference"),
+          vehicle: form.get("vehicle"),
+          largeVehicleConsent: form.get("largeVehicleConsent") === "yes",
+        })
       : action === "decline"
         ? await declineBooking(env, reference, ctx)
         : null;

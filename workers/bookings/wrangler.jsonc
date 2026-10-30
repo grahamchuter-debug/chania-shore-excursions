@@ -41,8 +41,16 @@
     "ORIGINATING_PORT": "Chania (Souda)",
     "OPERATOR_PORTAL_BASE_URL": "https://chania-bookings-staging.dark-violet-8d91.workers.dev",
     "OPS_SYNC_MODE": "live",
-    "OPS_SYNC_SOURCE": "chania"
+    "OPS_SYNC_SOURCE": "chania",
+    // EUR only (no Stripe-converted local-currency price). Per session; no account change.
+    "STRIPE_ADAPTIVE_PRICING": "off",
+    // TEST mode exercise only: with no account prefix set, Stripe renders "VILLEFRANCHE W* CHANIA".
+    // Leave unset in production until the account's shortened descriptor (prefix) is set.
+    "STRIPE_STATEMENT_DESCRIPTOR_SUFFIX": "CHANIA"
+    // STATEMENT_DESCRIPTOR_DISPLAY stays unset: emails make no card-statement claim until verified.
   },
+  // Secrets (set with `wrangler secret put`, never committed): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+  // OPERATOR_TEST_TOKEN, OPS_SYNC_SECRET, PASSENGER_DATA_ENCRYPTION_KEY, RESEND_API_KEY, SUPPLIER_COSTS_JSON.
   // Paid TEST bookings may be pushed to wowatour-ops STAGING only.
   "services": [
     {

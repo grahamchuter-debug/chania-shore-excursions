@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PageHero } from "@/components/PageHero";
 import { ApteraBookingEngine } from "@/components/booking/ApteraBookingEngine";
+import { ScrollToTopOnEnter } from "@/components/booking/ScrollToTopOnEnter";
 import { buildMetadata } from "@/lib/seo";
 import { enquiryHref } from "@/lib/enquiry";
 import { APTERA_BOOKING, BOOKING_SLUGS, bookingEnabled } from "@/lib/booking-runtime";
@@ -30,7 +31,8 @@ export default async function BookPage({ params }: { params: Promise<{ slug: str
 
   return (
     <>
-      <PageHero title={`Book ${APTERA_BOOKING.title}`} subtitle="Small group · up to 6 guests per minivan · from Souda Cruise Port" compact />
+      <ScrollToTopOnEnter />
+      <PageHero title={`Book ${APTERA_BOOKING.title}`} subtitle="Guided small group · maximum 10 passengers · from Souda Cruise Port" compact />
       <section className="section-padding">
         <div className="container-wide max-w-3xl">
           <p className="mb-8 text-sm text-gray-600">

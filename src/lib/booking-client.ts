@@ -27,6 +27,7 @@ export type Departure = {
   saleClosesAt: string | null;
   testOnly: boolean;
   minimumPaidSeats: number;
+  seatCap?: number;
 };
 
 export type Availability = {
@@ -36,7 +37,9 @@ export type Availability = {
   priceApproved: boolean;
   pricing: Pricing | null;
   maxSeatsPerBooking: number;
+  maxGroupSize?: number;
   minimumPaidSeats: number;
+  operateDecisionHours?: number;
   departures: Departure[];
 };
 
@@ -45,6 +48,11 @@ export const seatsFor = (g: Guests) => g.adults + g.children + g.infants;
 export function quoteCents(pricing: Pricing, g: Guests): number {
   const major = g.adults * pricing.adult + g.children * (pricing.child ?? 0) + g.infants * (pricing.infant ?? 0);
   return Math.round(major * 100);
+}
+
+/** One price for every seat (adult, child and infant alike)? */
+export function singleSeatPrice(pricing: Pricing): boolean {
+  return pricing.child === pricing.adult && pricing.infant === pricing.adult;
 }
 
 export function formatMoney(cents: number, currency: string): string {

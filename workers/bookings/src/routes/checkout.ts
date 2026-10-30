@@ -25,6 +25,7 @@ import { acquireSeats, departurePaidSummary, releaseUnpaidHold, seatsRemaining }
 import { bookingsAreEnabled, liveCheckoutBlock } from "../live-gate";
 import { createStripe } from "../stripe";
 import { assertStripeTestSecret, StripeModeError } from "../stripe-guard";
+import { checkoutSessionOverrides } from "../stripe-session-options";
 
 /** Stripe requires Checkout Sessions to live at least 30 minutes. */
 export const CHECKOUT_SESSION_TTL_MS = 31 * 60_000;
@@ -199,8 +200,17 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   const seats = partySize(body.guests);
   const capacity = departureCapacity(departure);
   if (seats > capacity) {
+    const left = await seatsRemaining(env, departure.id, capacity, now);
     return jsonResponse(
-      { ok: false, code: "SOLD_OUT", message: `Only ${capacity} seats run on this departure. No payment was taken.`, seatsRemaining: await seatsRemaining(env, departure.id, capacity, now) },
+      {
+        ok: false,
+        code: "SOLD_OUT",
+        message:
+          left > 0
+            ? `Only ${left} seat${left === 1 ? "" : "s"} left on this departure. No payment was taken.`
+            : "This departure is full. No payment was taken.",
+        seatsRemaining: left,
+      },
       409,
     );
   }
@@ -367,6 +377,7 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
 
   try {
     const stripe = createStripe(env);
+    const overrides = checkoutSessionOverrides(env);
     const session = await stripe.checkout.sessions.create(
       {
         mode: "payment",
@@ -376,9 +387,13 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
         customer_creation: "if_required",
         line_items: lineItems(product, quote, description),
         metadata,
+        ...(overrides.adaptivePricing ? { adaptive_pricing: overrides.adaptivePricing } : {}),
         payment_intent_data: {
           metadata,
           description: description.slice(0, 1000),
+          ...(overrides.statementDescriptorSuffix
+            ? { statement_descriptor_suffix: overrides.statementDescriptorSuffix }
+            : {}),
         },
         expires_at: Math.floor(sessionExpiresAt.getTime() / 1000),
         success_url: successUrl,

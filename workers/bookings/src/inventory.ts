@@ -7,7 +7,11 @@
  *
  * A seat counts as taken when its hold is 'paid', or 'held' with expires_at in the future.
  * Expired holds stop counting immediately; the cron sweep only tidies their status.
+ *
+ * The departure's vehicle allocation (departure_allocations) is recomputed in the same D1 batch
+ * (one transaction) as every seat write, so the recorded vehicle always matches the seats sold.
  */
+import { VEHICLE_SEATS } from "../../../shared/world-booking/departures";
 
 type DbEnv = { DB: D1Database };
 
@@ -27,6 +31,100 @@ export type SeatHoldRow = {
 
 const TAKEN_SEATS_SQL = `SELECT COALESCE(SUM(seats), 0) FROM seat_holds
   WHERE departure_id = ? AND (status = 'paid' OR (status = 'held' AND expires_at > ?))`;
+
+function vehicleCase(column: string): string {
+  return `CASE WHEN ${column} <= 0 THEN NULL
+    WHEN ${column} <= ${VEHICLE_SEATS.minivan6} THEN 'minivan6'
+    WHEN ${column} <= ${VEHICLE_SEATS.sprinter10} THEN 'sprinter10'
+    ELSE 'sprinter19' END`;
+}
+
+type AllocationScope =
+  | { departureId: string }
+  | { bookingReference: string }
+  | { all: true };
+
+/** Upsert of departure_allocations for the departures in scope, computed from seat_holds as of `now`. */
+function allocationStatement(env: DbEnv, scope: AllocationScope, now: Date): D1PreparedStatement {
+  const where =
+    "departureId" in scope
+      ? "departure_id = ?2"
+      : "bookingReference" in scope
+        ? "departure_id IN (SELECT departure_id FROM seat_holds WHERE booking_reference = ?2)"
+        : "?2 IS NOT NULL";
+  const scopeValue = "departureId" in scope ? scope.departureId : "bookingReference" in scope ? scope.bookingReference : "all";
+  return env.DB.prepare(
+    `INSERT INTO departure_allocations (departure_id, occupied_seats, paid_seats, vehicle, paid_vehicle, updated_at)
+     SELECT departure_id, occ, paid, ${vehicleCase("occ")}, ${vehicleCase("paid")}, ?1
+     FROM (
+       SELECT departure_id,
+              COALESCE(SUM(CASE WHEN status = 'paid' OR (status = 'held' AND expires_at > ?1) THEN seats ELSE 0 END), 0) AS occ,
+              COALESCE(SUM(CASE WHEN status = 'paid' THEN seats ELSE 0 END), 0) AS paid
+       FROM seat_holds WHERE ${where} GROUP BY departure_id
+     ) WHERE true
+     ON CONFLICT(departure_id) DO UPDATE SET
+       occupied_seats = excluded.occupied_seats,
+       paid_seats = excluded.paid_seats,
+       vehicle = excluded.vehicle,
+       paid_vehicle = excluded.paid_vehicle,
+       updated_at = excluded.updated_at`,
+  ).bind(now.toISOString(), scopeValue);
+}
+
+/** Recomputes allocations (e.g. after holds lapse with time). Safe to run at any time. */
+export async function recomputeAllocations(env: DbEnv, now = new Date(), departureId?: string): Promise<void> {
+  await allocationStatement(env, departureId ? { departureId } : { all: true }, now).run();
+}
+
+export type DepartureAllocationRow = {
+  departure_id: string;
+  occupied_seats: number;
+  paid_seats: number;
+  vehicle: string | null;
+  paid_vehicle: string | null;
+  notified_vehicle: string | null;
+  updated_at: string;
+};
+
+export async function getAllocation(env: DbEnv, departureId: string): Promise<DepartureAllocationRow | null> {
+  return (
+    (await env.DB.prepare(`SELECT * FROM departure_allocations WHERE departure_id = ?`)
+      .bind(departureId)
+      .first<DepartureAllocationRow>()) ?? null
+  );
+}
+
+export async function listAllocations(env: DbEnv): Promise<DepartureAllocationRow[]> {
+  const result = await env.DB.prepare(`SELECT * FROM departure_allocations ORDER BY departure_id`).all<DepartureAllocationRow>();
+  return result.results ?? [];
+}
+
+/** Allocations whose paid vehicle differs from the one ops was last told about. */
+export async function unnotifiedAllocationChanges(env: DbEnv): Promise<DepartureAllocationRow[]> {
+  const result = await env.DB.prepare(
+    `SELECT * FROM departure_allocations
+     WHERE COALESCE(paid_vehicle, '') <> COALESCE(notified_vehicle, '')`,
+  ).all<DepartureAllocationRow>();
+  return result.results ?? [];
+}
+
+/**
+ * Compare-and-set: only the caller that still sees `from` as the notified vehicle wins, so
+ * concurrent payments on one departure raise a single notice per change.
+ */
+export async function claimAllocationNotice(
+  env: DbEnv,
+  departureId: string,
+  from: string | null,
+  to: string | null,
+): Promise<boolean> {
+  const result = await env.DB.prepare(
+    `UPDATE departure_allocations SET notified_vehicle = ?1 WHERE departure_id = ?2 AND notified_vehicle IS ?3`,
+  )
+    .bind(to, departureId, from)
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
 
 export async function seatsTaken(env: DbEnv, departureId: string, now: Date): Promise<number> {
   const row = await env.DB.prepare(
@@ -68,12 +166,12 @@ export async function acquireSeats(
 ): Promise<boolean> {
   const nowIso = args.now.toISOString();
   try {
-    const result = await env.DB.prepare(
-      `INSERT INTO seat_holds (id, departure_id, booking_reference, seats, status, expires_at, released_reason, created_at, updated_at)
-       SELECT ?, ?, ?, ?, ?, ?, NULL, ?, ?
-       WHERE ? - (${TAKEN_SEATS_SQL}) >= ?`,
-    )
-      .bind(
+    const [result] = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO seat_holds (id, departure_id, booking_reference, seats, status, expires_at, released_reason, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, NULL, ?, ?
+         WHERE ? - (${TAKEN_SEATS_SQL}) >= ?`,
+      ).bind(
         crypto.randomUUID(),
         args.departureId,
         args.bookingReference,
@@ -86,9 +184,10 @@ export async function acquireSeats(
         args.departureId,
         nowIso,
         args.seats,
-      )
-      .run();
-    return (result.meta.changes ?? 0) === 1;
+      ),
+      allocationStatement(env, { departureId: args.departureId }, args.now),
+    ]);
+    return (result?.meta.changes ?? 0) === 1;
   } catch (err) {
     if (/UNIQUE/i.test(String(err))) return false;
     throw err;
@@ -106,26 +205,27 @@ export async function convertHoldToPaid(
   args: { bookingReference: string; capacity: number; now: Date },
 ): Promise<ConvertResult> {
   const nowIso = args.now.toISOString();
-  const result = await env.DB.prepare(
-    `UPDATE seat_holds
-     SET status = 'paid', released_reason = NULL, updated_at = ?
-     WHERE booking_reference = ?
-       AND (
-         (status = 'held' AND expires_at > ?)
-         OR (
-           status IN ('held', 'released')
-           AND ? - (
-             SELECT COALESCE(SUM(s2.seats), 0) FROM seat_holds s2
-             WHERE s2.departure_id = seat_holds.departure_id
-               AND s2.booking_reference <> seat_holds.booking_reference
-               AND (s2.status = 'paid' OR (s2.status = 'held' AND s2.expires_at > ?))
-           ) >= seat_holds.seats
-         )
-       )`,
-  )
-    .bind(nowIso, args.bookingReference, nowIso, args.capacity, nowIso)
-    .run();
-  if ((result.meta.changes ?? 0) === 1) return "paid";
+  const [result] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE seat_holds
+       SET status = 'paid', released_reason = NULL, updated_at = ?
+       WHERE booking_reference = ?
+         AND (
+           (status = 'held' AND expires_at > ?)
+           OR (
+             status IN ('held', 'released')
+             AND ? - (
+               SELECT COALESCE(SUM(s2.seats), 0) FROM seat_holds s2
+               WHERE s2.departure_id = seat_holds.departure_id
+                 AND s2.booking_reference <> seat_holds.booking_reference
+                 AND (s2.status = 'paid' OR (s2.status = 'held' AND s2.expires_at > ?))
+             ) >= seat_holds.seats
+           )
+         )`,
+    ).bind(nowIso, args.bookingReference, nowIso, args.capacity, nowIso),
+    allocationStatement(env, { bookingReference: args.bookingReference }, args.now),
+  ]);
+  if ((result?.meta.changes ?? 0) === 1) return "paid";
   const hold = await getHold(env, args.bookingReference);
   if (!hold) return "no_hold";
   if (hold.status === "paid") return "already_paid";
@@ -140,58 +240,65 @@ export async function forcePaidHold(
   env: DbEnv,
   args: { departureId: string; bookingReference: string; seats: number; now?: Date },
 ): Promise<void> {
-  const nowIso = (args.now ?? new Date()).toISOString();
-  await env.DB.prepare(
-    `INSERT INTO seat_holds (id, departure_id, booking_reference, seats, status, expires_at, released_reason, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'paid', ?, 'operator_override', ?, ?)
-     ON CONFLICT(booking_reference) DO UPDATE SET status = 'paid', released_reason = 'operator_override', updated_at = excluded.updated_at`,
-  )
-    .bind(crypto.randomUUID(), args.departureId, args.bookingReference, args.seats, nowIso, nowIso, nowIso)
-    .run();
+  const now = args.now ?? new Date();
+  const nowIso = now.toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO seat_holds (id, departure_id, booking_reference, seats, status, expires_at, released_reason, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'paid', ?, 'operator_override', ?, ?)
+       ON CONFLICT(booking_reference) DO UPDATE SET status = 'paid', released_reason = 'operator_override', updated_at = excluded.updated_at`,
+    ).bind(crypto.randomUUID(), args.departureId, args.bookingReference, args.seats, nowIso, nowIso, nowIso),
+    allocationStatement(env, { departureId: args.departureId }, now),
+  ]);
 }
 
 /** Releases an unpaid hold (checkout expired/abandoned/replaced). Paid holds are untouched. */
 export async function releaseUnpaidHold(env: DbEnv, bookingReference: string, reason: string, now = new Date()): Promise<boolean> {
-  const result = await env.DB.prepare(
-    `UPDATE seat_holds SET status = 'released', released_reason = ?, updated_at = ?
-     WHERE booking_reference = ? AND status = 'held'`,
-  )
-    .bind(reason, now.toISOString(), bookingReference)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
+  const [result] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE seat_holds SET status = 'released', released_reason = ?, updated_at = ?
+       WHERE booking_reference = ? AND status = 'held'`,
+    ).bind(reason, now.toISOString(), bookingReference),
+    allocationStatement(env, { bookingReference }, now),
+  ]);
+  return (result?.meta.changes ?? 0) > 0;
 }
 
 /** Releases any hold, including paid seats (refund / decline / cancellation). */
 export async function releaseSeats(env: DbEnv, bookingReference: string, reason: string, now = new Date()): Promise<boolean> {
-  const result = await env.DB.prepare(
-    `UPDATE seat_holds SET status = 'released', released_reason = ?, updated_at = ?
-     WHERE booking_reference = ? AND status IN ('held', 'paid')`,
-  )
-    .bind(reason, now.toISOString(), bookingReference)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
+  const [result] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE seat_holds SET status = 'released', released_reason = ?, updated_at = ?
+       WHERE booking_reference = ? AND status IN ('held', 'paid')`,
+    ).bind(reason, now.toISOString(), bookingReference),
+    allocationStatement(env, { bookingReference }, now),
+  ]);
+  return (result?.meta.changes ?? 0) > 0;
 }
 
 /** Marks expired holds released and returns their booking references. */
 export async function sweepExpiredHolds(env: DbEnv, now = new Date()): Promise<string[]> {
   const nowIso = now.toISOString();
-  const result = await env.DB.prepare(
-    `UPDATE seat_holds SET status = 'released', released_reason = 'hold_expired', updated_at = ?
-     WHERE status = 'held' AND expires_at <= ?
-     RETURNING booking_reference`,
-  )
-    .bind(nowIso, nowIso)
-    .all<{ booking_reference: string }>();
-  return (result.results ?? []).map((r) => r.booking_reference);
+  const [result] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE seat_holds SET status = 'released', released_reason = 'hold_expired', updated_at = ?
+       WHERE status = 'held' AND expires_at <= ?
+       RETURNING booking_reference`,
+    ).bind(nowIso, nowIso),
+    allocationStatement(env, { all: true }, now),
+  ]);
+  return ((result?.results ?? []) as Array<{ booking_reference: string }>).map((r) => r.booking_reference);
 }
 
 export type DeparturePaidSummary = {
   paidBookings: number;
-  /** Adults + children on paid, still-active bookings (infants excluded). */
+  /** Paying passengers on paid, still-active bookings. Every occupied seat pays, infants included. */
   paidSeats: number;
-  /** All seats (incl. infants) on paid, still-active bookings. */
+  /** All seats on paid, still-active bookings (equal to paidSeats under per-seat pricing). */
   occupiedSeats: number;
   confirmedBookings: number;
+  /** Sum of amounts paid on those bookings (cents). */
+  revenueCents: number;
 };
 
 const ACTIVE_PAID_STATUSES = "('requested', 'supplier_confirmation_pending', 'confirmed', 'action_required')";
@@ -199,19 +306,21 @@ const ACTIVE_PAID_STATUSES = "('requested', 'supplier_confirmation_pending', 'co
 export async function departurePaidSummary(env: DbEnv, departureId: string): Promise<DeparturePaidSummary> {
   const row = await env.DB.prepare(
     `SELECT COUNT(*) AS bookings,
-            COALESCE(SUM(adults + children), 0) AS paid_seats,
+            COALESCE(SUM(adults + children + infants), 0) AS paid_seats,
             COALESCE(SUM(adults + children + infants), 0) AS occupied,
-            COALESCE(SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END), 0) AS confirmed
+            COALESCE(SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END), 0) AS confirmed,
+            COALESCE(SUM(amount_total_cents), 0) AS revenue
      FROM bookings
      WHERE departure_id = ? AND payment_status = 'paid' AND status IN ${ACTIVE_PAID_STATUSES}`,
   )
     .bind(departureId)
-    .first<{ bookings: number; paid_seats: number; occupied: number; confirmed: number }>();
+    .first<{ bookings: number; paid_seats: number; occupied: number; confirmed: number; revenue: number }>();
   return {
     paidBookings: Number(row?.bookings ?? 0),
     paidSeats: Number(row?.paid_seats ?? 0),
     occupiedSeats: Number(row?.occupied ?? 0),
     confirmedBookings: Number(row?.confirmed ?? 0),
+    revenueCents: Number(row?.revenue ?? 0),
   };
 }
 

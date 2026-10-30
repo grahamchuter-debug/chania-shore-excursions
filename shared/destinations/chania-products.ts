@@ -1,6 +1,9 @@
 import { chaniaBookingCore } from "./chania";
 import type { AgeBand, BookableProductConfig } from "../world-booking/types";
-import type { DepartureCommercials } from "../world-booking/departures";
+import { MAX_AUTO_SELL_SEATS, type DepartureCommercials } from "../world-booking/departures";
+
+/** PROPOSED seat price (EUR), awaiting final approval for production. */
+export const APTERA_SEAT_PRICE_EUR = 154;
 
 /**
  * Operational routing: the Wow A Tour mailbox, same model as Cadiz/Corfu.
@@ -14,8 +17,9 @@ const OPERATIONS = {
 };
 
 /**
- * Age bands are PROPOSED (owner decision). Every guest, infants included, takes a minivan seat.
- * Ages are inclusive; children's ages are collected so the supplier can fit the right child seat.
+ * One price per occupied seat: adults, children and infants all take a seat and all pay the same
+ * PROPOSED seat price. Bands are kept so children's ages reach the supplier for free child seats.
+ * Ages are inclusive.
  */
 export const APTERA_AGE_BANDS: readonly AgeBand[] = [
   { id: "adult", label: "Adults (12+)", minAge: 12, maxAge: null, pricingStatus: "priced" },
@@ -38,23 +42,25 @@ export const CHANIA_BOOKING_PRODUCTS: readonly BookableProductConfig[] = [
     receivedPath: `/book/${APTERA_PRODUCT_ID}/received`,
     confirmedPath: `/book/${APTERA_PRODUCT_ID}/received`,
     productPath: "/shore-excursions/ancient-aptera-excursion",
-    // PROPOSED / UNAPPROVED retail prices. Public payment is gated on APTERA_COMMERCIALS.priceApproval.
+    // PROPOSED / UNAPPROVED seat price. Public payment is gated on APTERA_COMMERCIALS.priceApproval.
     pricing: {
       model: "adult_child",
       currency: "EUR",
-      adultAmount: 139,
-      childAmount: 119,
+      adultAmount: APTERA_SEAT_PRICE_EUR,
+      childAmount: APTERA_SEAT_PRICE_EUR,
       childPricingStatus: "priced",
-      infantAmount: 49,
+      infantAmount: APTERA_SEAT_PRICE_EUR,
       infantPricingStatus: "priced",
       pricingNeedsConfirmation: true,
     },
     ageBands: APTERA_AGE_BANDS,
+    // A single booking can never exceed the largest auto-sold vehicle; the per-departure seat cap
+    // (6 or 10, from supplier vehicle confirmations) is enforced atomically by the Worker.
     capacity: {
       minGuests: 1,
-      maxGuestsPerBooking: 6,
+      maxGuestsPerBooking: MAX_AUTO_SELL_SEATS,
       maxGuestsPerBookingSource: "approved",
-      supplierGroupSize: 6,
+      supplierGroupSize: MAX_AUTO_SELL_SEATS,
       maxGuestsPerGuide: null,
     },
     requiredCustomerFields: ["name", "email", "phone"],
@@ -63,9 +69,10 @@ export const CHANIA_BOOKING_PRODUCTS: readonly BookableProductConfig[] = [
     paymentSettlement: "charge_refund",
     schedulePortSlug: "chania",
     pendingCommercialRules: [
-      "Retail prices are PROPOSED and unapproved; public payment stays off until approved.",
-      "Every guest including infants takes one of the 6 minivan seats.",
-      "Departures need minimum paid seats and supplier vehicle confirmation before they are guaranteed.",
+      "The €154 seat price is PROPOSED and unapproved; public payment stays off until approved.",
+      "Every guest including infants takes a seat and pays the seat price. Small group, maximum 10 passengers.",
+      "Departures need 4 paying passengers and supplier vehicle + guide confirmation before they are guaranteed.",
+      "7–10 seats need the 10-seat vehicle confirmed for the date; otherwise sales stop at 6.",
       "Cancellation terms (free ≥48h, 100% <48h, cruise-cancellation exception) are pending supplier reconfirmation and owner approval.",
       "Ancient Aptera admission is not included; guests pay at the site.",
     ],
@@ -83,14 +90,28 @@ export const APTERA_COMMERCIALS: DepartureCommercials = {
     approved: false,
     approvedBy: null,
     approvedAt: null,
-    note: "PROPOSED €139 adult / €119 child (2–11) / €49 infant seat (under 2). Not approved for sale.",
+    note: "PROPOSED €154 per occupied seat (adults, children and infants alike). Not approved for sale.",
   },
   minimumPaidSeats: 4,
+  // PROPOSED (owner approval item): run/cancel decision 72h before arrival, early warning at 7 days and 72h.
+  operateDecisionHours: 72,
+  earlyWarningHours: [168, 72],
   supplierConfirmationCutoffHours: 48,
   lateBookingCutoffHours: 12,
   closedWeekdays: [2],
   closedWeekdayReason: "Ancient Aptera is closed on Tuesdays, so this excursion does not run on Tuesdays.",
 };
+
+/**
+ * Minimum-departure terms shown before payment. The full refund when we cancel is an owner
+ * decision; the 72-hour decision point is PROPOSED (approval item).
+ */
+export const APTERA_MINIMUM_TERMS = {
+  minimumPassengers: APTERA_COMMERCIALS.minimumPaidSeats,
+  decisionHoursBeforeArrival: APTERA_COMMERCIALS.operateDecisionHours,
+  decisionStatus: "proposed" as "proposed" | "approved",
+  refundIfWeCancel: "If we cancel the departure for any reason, including too few passengers, you receive a full refund.",
+} as const;
 
 /** Customer-facing terms are not shown or agreed until approvalStatus is "approved". */
 export const APTERA_CANCELLATION_TERMS = {

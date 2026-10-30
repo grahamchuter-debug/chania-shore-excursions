@@ -37,6 +37,45 @@ describe("enquiry configuration", () => {
     expect(ENQUIRY_ENDPOINT).toBe("https://wowatour-enquiries.dark-violet-8d91.workers.dev/v1/enquiries");
   });
 
+  describe("build-time endpoint selection", () => {
+    async function endpointWith(env: Record<string, string | undefined>) {
+      vi.resetModules();
+      for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+      try {
+        return (await import("@/lib/enquiry")).ENQUIRY_ENDPOINT;
+      } finally {
+        vi.unstubAllEnvs();
+        vi.resetModules();
+      }
+    }
+
+    it("production builds post to the production enquiry service", async () => {
+      await expect(endpointWith({ NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME: "off", NEXT_PUBLIC_ENQUIRY_ENDPOINT: undefined })).resolves.toBe(
+        "https://wowatour-enquiries.dark-violet-8d91.workers.dev/v1/enquiries",
+      );
+    });
+
+    it("staging builds (booking runtime test) default to disabled", async () => {
+      await expect(endpointWith({ NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME: "test", NEXT_PUBLIC_ENQUIRY_ENDPOINT: undefined })).resolves.toBe("disabled");
+    });
+
+    it("an explicit endpoint wins", async () => {
+      await expect(endpointWith({ NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME: "test", NEXT_PUBLIC_ENQUIRY_ENDPOINT: "https://sink.example/v1" })).resolves.toBe(
+        "https://sink.example/v1",
+      );
+    });
+
+    it("a disabled endpoint never calls fetch", async () => {
+      const fetchMock = vi.fn();
+      const payload = buildEnquiryPayload(base);
+      await expect(sendEnquiry(payload, fetchMock as unknown as typeof fetch, "disabled")).resolves.toMatchObject({
+        kind: "error",
+        message: expect.stringContaining("staging preview"),
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   it("offers all twelve excursions, including Balos and Elafonissi", () => {
     expect(products).toHaveLength(12);
     expect(products.map((p) => p.slug)).toEqual(expect.arrayContaining(["balos-lagoon-excursion", "elafonissi-beach-excursion"]));

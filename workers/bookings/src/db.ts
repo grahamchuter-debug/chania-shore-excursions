@@ -35,6 +35,7 @@ export type BookingRow = {
   seats: number;
   children_ages_json: string | null;
   supplier_reference: string | null;
+  supplier_vehicle?: string | null;
   attribution_json: string | null;
   action_reason: string | null;
   last_payment_error: string | null;
@@ -278,6 +279,7 @@ export async function updateBookingState(
     customer_email?: string | null;
     action_reason?: string | null;
     supplier_reference?: string | null;
+    supplier_vehicle?: string | null;
     last_payment_error?: string | null;
   },
 ): Promise<void> {
@@ -295,6 +297,7 @@ export async function updateBookingState(
          customer_email = COALESCE(NULLIF(?, ''), customer_email),
          action_reason = ?,
          supplier_reference = COALESCE(NULLIF(?, ''), supplier_reference),
+         supplier_vehicle = COALESCE(NULLIF(?, ''), supplier_vehicle),
          last_payment_error = ?,
          updated_at = ?
      WHERE booking_reference = ?`,
@@ -308,6 +311,7 @@ export async function updateBookingState(
       patch.customer_email ?? null,
       patch.action_reason !== undefined ? patch.action_reason : current.action_reason,
       patch.supplier_reference ?? null,
+      patch.supplier_vehicle ?? null,
       patch.last_payment_error !== undefined ? patch.last_payment_error : current.last_payment_error,
       now,
       bookingReference,

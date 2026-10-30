@@ -1,4 +1,5 @@
 import {
+  MAX_AUTO_SELL_SEATS,
   departureCapacity,
   departureSaleBlock,
   minimumPaidSeatsFor,
@@ -24,6 +25,8 @@ export type DepartureAvailability = {
   message: string | null;
   saleClosesAt: string | null;
   testOnly: boolean;
+  /** Seats sold online for this date: 10 with the Sprinter confirmed, 6 with the minivan only. */
+  seatCap: number;
 };
 
 const FEW_LEFT = 2;
@@ -54,6 +57,7 @@ async function describeDeparture(
     timesToVerify: true,
     testOnly: Boolean(departure.testOnly),
     saleClosesAt: saleCutoff(departure, commercials, operating).toISOString(),
+    seatCap: departureCapacity(departure),
   };
   if (block) {
     const closed = block.code === "PAST_CUTOFF" || block.code === "PAST_DATE" || block.code === "CLOSED_WEEKDAY";
@@ -101,7 +105,9 @@ export async function handleAvailability(request: Request, env: Env, now = new D
         }
       : null,
     maxSeatsPerBooking: product.capacity.maxGuestsPerBooking,
+    maxGroupSize: MAX_AUTO_SELL_SEATS,
     minimumPaidSeats: commercials.minimumPaidSeats,
+    operateDecisionHours: commercials.operateDecisionHours,
     closedWeekdays: commercials.closedWeekdays,
     departures: departures.map((d) => ({
       ...d,

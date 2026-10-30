@@ -1,29 +1,33 @@
 {
-  "_readme": "Copy to config/private/aptera-economics.json (gitignored) and fill in the supplier net. Never commit real supplier costs — this repository is public.",
+  "_readme": "Copy to config/private/aptera-economics.json (gitignored) and fill in the supplier rates. Never commit real supplier costs — this repository is public.",
   "currency": "EUR",
-  "supplierNetPerDeparture": null,
-  "seatsPerVehicle": 6,
-  "candidateAdultPrices": [129, 139, 149],
-  "proposedChildPrice": 119,
-  "proposedInfantPrice": 49,
+  "seatPrice": 154,
+  "ratesSource": "where the supplier rates came from (e.g. written supplier confirmation, date)",
+  "vehicles": {
+    "minivan6": { "label": "6-seat minivan", "seats": 6, "vehicle": null },
+    "sprinter10": { "label": "10-seat Sprinter", "seats": 10, "vehicle": null },
+    "sprinter19": { "label": "19-seat Sprinter", "seats": 19, "vehicle": null }
+  },
+  "guidePerDeparture": null,
+  "tastingPerSeat": 0,
   "averagePartySize": 2,
-  "paxScenarios": [3, 4, 5, 6],
-  "targetMarkupOnCost": 0.3,
   "stripe": {
-    "_source": "https://stripe.com/gb/pricing (UK account). Re-check before launch.",
+    "_source": "Measured from Stripe TEST-mode balance transactions on the shared account (EUR charges). Re-check against live pricing before launch.",
     "scenarios": [
-      { "name": "Stripe UK domestic card", "percent": 0.015, "fixedPerBooking": 0.23 },
-      { "name": "Stripe international card", "percent": 0.025, "fixedPerBooking": 0.23 },
-      { "name": "Stripe premium intl card + 2% FX", "percent": 0.0515, "fixedPerBooking": 0.23 }
+      { "name": "UK card", "percent": 0.015, "fixedPerBooking": 0.25 },
+      { "name": "EEA card", "percent": 0.025, "fixedPerBooking": 0.25 },
+      { "name": "International card / Amex", "percent": 0.0315, "fixedPerBooking": 0.25 }
     ]
   },
   "otaCommissions": {
-    "_source": "Operator-reported ranges, e.g. https://www.sambahq.com/ota-supplier-guide/ota-commission-rates and https://www.getyourguide.com/c/supplier-terms-and-conditions/",
+    "_source": "Operator-reported ranges, e.g. https://www.getyourguide.com/c/supplier-terms-and-conditions/",
     "rates": [0.2, 0.25, 0.3]
   },
   "admission": {
     "_source": "http://odysseus.culture.gr/h/3/eh355.jsp?obj_id=15825 (2026 listing: full €10, reduced €5, closed Tuesdays). Re-verify for 2027.",
-    "adultFull": 10,
+    "perSeat": 10,
+    "reducedPerSeat": 5,
     "includedInPrice": false
-  }
+  },
+  "vatNote": "Accountant to confirm VAT treatment (UK TOMS for an EU-enjoyed tour bought in by a UK company; any Greek VAT exposure)."
 }

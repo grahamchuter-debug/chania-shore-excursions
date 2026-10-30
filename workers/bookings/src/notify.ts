@@ -1,6 +1,7 @@
 import { chaniaBookingCore } from "../../../shared/destinations/chania";
 import { APTERA_COMMERCIALS, findChaniaBookingProduct } from "../../../shared/destinations/chania-products";
 import { findApteraDeparture } from "../../../shared/destinations/chania-departures";
+import { departureCapacity } from "../../../shared/world-booking/departures";
 import type { BookingSummaryRow } from "../../../shared/world-booking/email-shell";
 import {
   confirmedCustomerEmail,
@@ -31,6 +32,7 @@ type NotifyEnv = {
   PAYMENTS_MODE?: string;
   OPERATOR_PORTAL_BASE_URL?: string;
   SITE_BASE_URL?: string;
+  STATEMENT_DESCRIPTOR_DISPLAY?: string;
 };
 
 const destinationBrand = destinationBrandFromCore(chaniaBookingCore);
@@ -76,19 +78,47 @@ export function departureRows(booking: BookingRow, audience: "customer" | "ops")
     }
   }
   rows.push({ label: "Seats", value: `${booking.seats ?? booking.guest_count} (every guest, including infants, needs a seat)` });
+  rows.push({ label: "Group", value: "Small-group vehicle, maximum 10 passengers" });
   const ages = childrenAges(booking);
   if (ages.length) rows.push({ label: "Children's ages", value: ages.join(", ") });
+  if (audience === "ops" && departure) {
+    rows.push({
+      label: "Vehicle status",
+      value: `6-seat minivan ${departure.supplier.vehicles.minivan6}; 10-seat Sprinter ${departure.supplier.vehicles.sprinter10}; online cap ${departureCapacity(departure)}`,
+    });
+  }
   if (audience === "ops" && booking.supplier_reference) rows.push({ label: "Supplier reference", value: booking.supplier_reference });
+  if (audience === "ops" && booking.supplier_vehicle) rows.push({ label: "Vehicle confirmed", value: booking.supplier_vehicle });
   if (audience === "ops" && booking.status === "action_required") {
     rows.push({ label: "ACTION REQUIRED", value: booking.action_reason ?? "see alert" });
   }
   return rows;
 }
 
+/**
+ * Payment details for the acknowledgement email, which is the customer's record of payment.
+ * Stripe's own receipt emails are not relied on (the account setting cannot be verified via the API).
+ */
+/** STATEMENT_DESCRIPTOR_DISPLAY is only set once the descriptor customers see has been verified. */
+export function paymentRows(booking: BookingRow, env: Pick<Env, "STATEMENT_DESCRIPTOR_DISPLAY">): BookingSummaryRow[] {
+  const paidOn = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", day: "numeric", month: "long", year: "numeric" }).format(
+    new Date(booking.updated_at || Date.now()),
+  );
+  const rows: BookingSummaryRow[] = [
+    { label: "Payment date", value: paidOn },
+    { label: "Charged by", value: "Wow A Tour Limited" },
+  ];
+  const descriptor = env.STATEMENT_DESCRIPTOR_DISPLAY?.trim();
+  if (descriptor) rows.push({ label: "Card statement", value: descriptor });
+  if (booking.stripe_payment_intent_id) rows.push({ label: "Payment reference", value: booking.stripe_payment_intent_id });
+  return rows;
+}
+
 function opsActionSteps(booking: BookingRow): string[] {
   const steps = [
-    `Check paid seats on this departure against the minimum of ${APTERA_COMMERCIALS.minimumPaidSeats} paid guests and the confirmed vehicle capacity.`,
-    "Ask the supplier to confirm vehicle and guide for this departure; record their reference when you confirm.",
+    `Check paid seats on this departure against the minimum of ${APTERA_COMMERCIALS.minimumPaidSeats} paying passengers (infants included) and the confirmed vehicle.`,
+    "Vehicle: 1–6 seats = 6-seat minivan; 7–10 = 10-seat Sprinter (must be confirmed for the date). Never move to the 19-seat vehicle without the customer's consent.",
+    "Ask the supplier to confirm vehicle and guide for this departure; record their reference and the vehicle when you confirm.",
     "Confirm the booking (sends the customer confirmation) or decline it (refunds in full automatically).",
     `Departures must be confirmed with the supplier ${APTERA_COMMERCIALS.supplierConfirmationCutoffHours} hours before the ship arrives.`,
   ];
@@ -122,7 +152,7 @@ export async function enqueuePostPaymentNotifications(env: NotifyEnv, booking: B
       amountLabel,
       customerName: enteredCustomerName(booking),
       brand: destinationBrand,
-      extraRows: departureRows(booking, "customer"),
+      extraRows: [...departureRows(booking, "customer"), ...paymentRows(booking, env)],
     });
     const insertedCustomer = await enqueueEmailOutbox(env, {
       bookingReference: booking.booking_reference,

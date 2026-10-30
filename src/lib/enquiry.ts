@@ -1,7 +1,16 @@
 export const ENQUIRY_SITE_ID = "chania";
 
+export const ENQUIRY_DISABLED = "disabled";
+
+/**
+ * Fixed at build time. Staging/preview builds (booking runtime "test") must never post to the
+ * production enquiry service, so they default to disabled unless an explicit endpoint is given.
+ */
 export const ENQUIRY_ENDPOINT =
-  process.env.NEXT_PUBLIC_ENQUIRY_ENDPOINT ?? "https://wowatour-enquiries.dark-violet-8d91.workers.dev/v1/enquiries";
+  process.env.NEXT_PUBLIC_ENQUIRY_ENDPOINT ??
+  (process.env.NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME === "test"
+    ? ENQUIRY_DISABLED
+    : "https://wowatour-enquiries.dark-violet-8d91.workers.dev/v1/enquiries");
 
 /** Query parameter excursion pages use to pre-select their product: `/enquire/?tour=<slug>`. */
 export const ENQUIRY_PRODUCT_PARAM = "tour";
@@ -76,6 +85,9 @@ export type EnquiryResult =
 
 /** POSTs the payload to the enquiry service and maps the response to a result for the form. */
 export async function sendEnquiry(payload: EnquiryPayload, fetchImpl: typeof fetch = fetch, endpoint = ENQUIRY_ENDPOINT): Promise<EnquiryResult> {
+  if (endpoint === ENQUIRY_DISABLED) {
+    return { kind: "error", message: "Enquiries are switched off on this staging preview. Nothing was sent.", errors: {} };
+  }
   try {
     const res = await fetchImpl(endpoint, {
       method: "POST",

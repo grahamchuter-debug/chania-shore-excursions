@@ -6,13 +6,18 @@ import { setStripeFactoryForTests } from "../src/stripe";
 import { sanitizeAttribution } from "../src/checkout-input";
 import { APTERA_DEPARTURES_2027 } from "../../../shared/destinations/chania-departures";
 import { APTERA_COMMERCIALS } from "../../../shared/destinations/chania-products";
-import { departureSaleBlock, weekdayOf } from "../../../shared/world-booking/departures";
+import { departureCapacity, departureSaleBlock, weekdayOf } from "../../../shared/world-booking/departures";
+import { paymentRows } from "../src/notify";
+import { notifyAllocationChanges } from "../src/vehicles";
+import { validDescriptorSuffix } from "../src/stripe-session-options";
 import { createFakeStripe, TEST_WEBHOOK_SECRET, type FakeStripe } from "./fake-stripe";
 import { createSqliteD1, type SqliteD1 } from "./sqlite-d1";
 
 const PRODUCT = "ancient-aptera-chania-old-town";
+/** Minivan only: online cap 6. */
 const ONE_VAN = "TEST-2027-05-12-A";
-const TWO_VANS = "TEST-2027-06-02-B";
+/** 10-seat Sprinter confirmed: online cap 10. */
+const SPRINTER = "TEST-2027-06-02-B";
 const API = "https://chania-bookings-staging.test";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- loosely typed JSON assertions in tests
@@ -133,7 +138,7 @@ describe("checkout: party composition", () => {
     expect(call0.success_url).toContain("/book/ancient-aptera-chania-old-town/received/?session_id={CHECKOUT_SESSION_ID}");
     expect(call0.success_url).toContain("utm_source=google");
     expect(call0.line_items).toHaveLength(1);
-    expect((call0.line_items as Json[])[0]).toMatchObject({ quantity: 2, price_data: { unit_amount: 13900 } });
+    expect((call0.line_items as Json[])[0]).toMatchObject({ quantity: 2, price_data: { unit_amount: 15400 } });
     // Stripe minimum is 30 minutes; the hold outlives the session.
     const sessionExpiry = (call0.expires_at as number) * 1000;
     expect(sessionExpiry - Date.now()).toBeGreaterThanOrEqual(30 * 60_000);
@@ -153,26 +158,46 @@ describe("checkout: party composition", () => {
     expect(JSON.parse(booking(ok.json.reference).children_ages_json)).toEqual([4, 9]);
     const items = stripe.createCalls.at(-1)!.params.line_items as Json[];
     expect(items.map((i) => [i.quantity, i.price_data.unit_amount])).toEqual([
-      [2, 13900],
-      [2, 11900],
+      [2, 15400],
+      [2, 15400],
     ]);
   });
 
-  it("gives infants a seat and a line item", async () => {
+  it("gives infants a seat at the full €154 seat price", async () => {
     const res = await checkout(body({ guests: { adults: 2, children: 0, infants: 1 } }));
     expect(res.status).toBe(200);
     expect(hold(res.json.reference).seats).toBe(3);
+    expect(booking(res.json.reference).amount_total_cents).toBe(3 * 15400);
     const items = stripe.createCalls.at(-1)!.params.line_items as Json[];
-    expect(items.at(-1)).toMatchObject({ quantity: 1, price_data: { unit_amount: 4900 } });
+    expect(items.at(-1)).toMatchObject({ quantity: 1, price_data: { unit_amount: 15400 } });
   });
 
-  it("accepts 6 seats and rejects 7 (infants count)", async () => {
-    const six = await checkout(body({ departureId: TWO_VANS, guests: { adults: 4, children: 1, infants: 1 }, childrenAges: [7] }));
+  it.each([4, 6, 7, 10])("accepts a party of %i on a departure with the 10-seat Sprinter confirmed", async (n) => {
+    const res = await checkout(body({ departureId: SPRINTER, guests: { adults: n, children: 0, infants: 0 } }));
+    expect(res.status).toBe(200);
+    expect(booking(res.json.reference).amount_total_cents).toBe(n * 15400);
+    const alloc = db.query<Json>(`SELECT * FROM departure_allocations WHERE departure_id = ?`, SPRINTER)[0];
+    expect(alloc).toMatchObject({ occupied_seats: n, vehicle: n <= 6 ? "minivan6" : "sprinter10", paid_seats: 0, paid_vehicle: null });
+  });
+
+  it("rejects 11 passengers (maximum 10, infants count)", async () => {
+    const eleven = await checkout(body({ departureId: SPRINTER, guests: { adults: 9, children: 1, infants: 1 }, childrenAges: [7] }));
+    expect(eleven.status).toBe(400);
+    expect(eleven.json.code).toBe("PRICE");
+    expect(eleven.json.message).toMatch(/1–10 guests/);
+    expect(stripe.createCalls).toHaveLength(0);
+  });
+
+  it("rejects a 7th seat when only the minivan is confirmed", async () => {
+    const seven = await checkout(body({ guests: { adults: 5, children: 1, infants: 1 }, childrenAges: [7] }));
+    expect(seven.status).toBe(409);
+    expect(seven.json.code).toBe("SOLD_OUT");
+    expect(seven.json.message).toMatch(/Only 6 seats left/);
+    const six = await checkout(body({ guests: { adults: 4, children: 1, infants: 1 }, childrenAges: [7] }));
     expect(six.status).toBe(200);
-    const seven = await checkout(body({ departureId: TWO_VANS, guests: { adults: 5, children: 1, infants: 1 }, childrenAges: [7] }));
-    expect(seven.status).toBe(400);
-    expect(seven.json.code).toBe("PRICE");
-    expect(seven.json.message).toMatch(/1–6 guests/);
+    const seventh = await checkout(body({ guests: { adults: 1, children: 0, infants: 0 } }));
+    expect(seventh.json.code).toBe("SOLD_OUT");
+    expect(seventh.json.message).toMatch(/full/);
   });
 
   it("requires at least one adult and all acknowledgements", async () => {
@@ -332,7 +357,18 @@ describe("payment webhooks", () => {
     expect(customer.text).toMatch(/Children's ages\s+6/i);
     const ops = JSON.parse(mails[1].payload_json);
     expect(ops.text).toMatch(/TEST-2027-05-12-A/);
-    expect(ops.text).toMatch(/minimum of 4 paid guests/);
+    expect(ops.text).toMatch(/minimum of 4 paying passengers/);
+    expect(customer.text).toMatch(/provisional/i);
+    expect(customer.text).toMatch(/Small-group vehicle, maximum 10 passengers/);
+    expect(customer.text).toMatch(/Payment reference/i);
+    expect(customer.text).not.toMatch(/Stripe receipt/i);
+    expect(customer.text).not.toMatch(/card statement/i);
+  });
+
+  it("shows the card statement text only when it has been configured", () => {
+    const booking = { stripe_payment_intent_id: "pi_test_1", updated_at: "2026-10-30T10:00:00Z" } as Parameters<typeof paymentRows>[0];
+    expect(paymentRows(booking, {}).map((r) => r.label)).toEqual(["Payment date", "Charged by", "Payment reference"]);
+    expect(paymentRows(booking, { STATEMENT_DESCRIPTOR_DISPLAY: "WOWATOUR* CHANIA" })).toContainEqual({ label: "Card statement", value: "WOWATOUR* CHANIA" });
   });
 
   it("deduplicates repeated webhook deliveries by event id", async () => {
@@ -477,9 +513,9 @@ describe("operator actions", () => {
   it("confirms with a supplier reference and emails the confirmation to the sink", async () => {
     const res = await checkout(body());
     await payFor(res.json.sessionId);
-    const confirm = await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, supplierReference: "MOY-TEST-001" }, op);
+    const confirm = await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, supplierReference: "SUP-TEST-001", vehicle: "minivan6" }, op);
     expect(confirm.json).toMatchObject({ ok: true, status: "confirmed" });
-    expect(booking(res.json.reference).supplier_reference).toBe("MOY-TEST-001");
+    expect(booking(res.json.reference).supplier_reference).toBe("SUP-TEST-001");
     const mail = outbox(res.json.reference).find((m) => m.kind === "customer_confirmed")!;
     expect(mail.provider_message_id).toMatch(/^sink:info@wowatour\.com:/);
   });
@@ -512,8 +548,19 @@ describe("operator actions", () => {
     await payFor(second.json.sessionId);
     await payFor(first.json.sessionId);
     expect(booking(first.json.reference).status).toBe("action_required");
-    const confirm = await call("POST", "/api/bookings/operator/confirm", { reference: first.json.reference, supplierReference: "MOY-VAN-2" }, op);
+    // 12 paid seats: the minivan cannot carry them, and the 19-seat vehicle needs recorded customer consent.
+    const small = await call("POST", "/api/bookings/operator/confirm", { reference: first.json.reference, supplierReference: "SUP-VAN-2", vehicle: "minivan6" }, op);
+    expect(small.json.code).toBe("VEHICLE_TOO_SMALL");
+    const noConsent = await call("POST", "/api/bookings/operator/confirm", { reference: first.json.reference, supplierReference: "SUP-VAN-2", vehicle: "sprinter19" }, op);
+    expect(noConsent.json.code).toBe("VEHICLE_TOO_SMALL");
+    const confirm = await call(
+      "POST",
+      "/api/bookings/operator/confirm",
+      { reference: first.json.reference, supplierReference: "SUP-VAN-2", vehicle: "sprinter19", largeVehicleConsent: true },
+      op,
+    );
     expect(confirm.json.status).toBe("confirmed");
+    expect(booking(first.json.reference).supplier_vehicle).toBe("sprinter19");
     expect(hold(first.json.reference).status).toBe("paid");
   });
 
@@ -532,11 +579,14 @@ describe("operator actions", () => {
   });
 });
 
-describe("minimum numbers at the supplier cutoff", () => {
-  it("puts a below-minimum departure in front of ops at T-48h without auto-refunding", async () => {
-    const res = await checkout(body({ guests: { adults: 2, children: 0, infants: 1 } }));
+describe("minimum numbers at the run/cancel decision point", () => {
+  it("puts a below-minimum departure in front of ops at T-72h without auto-refunding", async () => {
+    const res = await checkout(body({ guests: { adults: 2, children: 0, infants: 0 } }));
     await payFor(res.json.sessionId);
-    vi.setSystemTime(new Date("2027-05-10T05:05:00Z"));
+    // TEST-2027-05-12-A arrives 05:00Z; the decision point is 72h earlier.
+    vi.setSystemTime(new Date("2027-05-09T04:55:00Z"));
+    expect((await runScheduledJobs(env)).departuresBelowMinimum).toEqual([]);
+    vi.setSystemTime(new Date("2027-05-09T05:05:00Z"));
     const report = await runScheduledJobs(env);
     expect(report.departuresBelowMinimum).toEqual([ONE_VAN]);
     expect(booking(res.json.reference)).toMatchObject({ status: "action_required", action_reason: "minimum_not_met_at_cutoff", payment_status: "paid" });
@@ -545,6 +595,15 @@ describe("minimum numbers at the supplier cutoff", () => {
     // Re-running the cron does not duplicate the alert.
     await runScheduledJobs(env);
     expect(alerts("minimum_not_met_at_cutoff")).toHaveLength(1);
+  });
+
+  it("counts infants as paying passengers towards the minimum of 4", async () => {
+    const res = await checkout(body({ guests: { adults: 3, children: 0, infants: 1 } }));
+    await payFor(res.json.sessionId);
+    vi.setSystemTime(new Date("2027-05-09T05:05:00Z"));
+    const report = await runScheduledJobs(env);
+    expect(report.departuresBelowMinimum).toEqual([]);
+    expect(booking(res.json.reference).status).toBe("requested");
   });
 
   it("flags a departure that met the minimum but is still unconfirmed at the cutoff", async () => {
@@ -559,7 +618,7 @@ describe("minimum numbers at the supplier cutoff", () => {
   it("keeps selling to 12h before arrival once a booking on the departure is confirmed", async () => {
     const res = await checkout(body({ guests: { adults: 4, children: 0, infants: 0 } }));
     await payFor(res.json.sessionId);
-    await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, supplierReference: "MOY-1" }, { "X-Chania-Operator-Token": "operator-unit-token" });
+    await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, supplierReference: "SUP-1", vehicle: "minivan6" }, { "X-Chania-Operator-Token": "operator-unit-token" });
     vi.setSystemTime(new Date("2027-05-11T12:00:00Z"));
     expect((await checkout(body({ guests: { adults: 2, children: 0, infants: 0 } }))).status).toBe(200);
     vi.setSystemTime(new Date("2027-05-11T17:01:00Z"));
@@ -578,7 +637,10 @@ describe("availability endpoint", () => {
     expect(one).toMatchObject({ status: "few_left", seatsRemaining: 1 });
     const real = res.json.departures.find((d: Json) => d.id === APTERA_DEPARTURES_2027[0].id);
     expect(real).toMatchObject({ status: "not_open", blockCode: "VEHICLE_NOT_CONFIRMED", seatsRemaining: null });
-    expect(res.json.pricing).toMatchObject({ adult: 139, proposedNotApproved: true });
+    expect(res.json.pricing).toMatchObject({ adult: 154, child: 154, infant: 154, proposedNotApproved: true });
+    expect(res.json.maxSeatsPerBooking).toBe(10);
+    expect(one.seatCap).toBe(6);
+    expect(res.json.departures.find((d: Json) => d.id === SPRINTER).seatCap).toBe(10);
   });
 
   it("hides prices and TEST departures when the staging overrides are off", async () => {
@@ -634,5 +696,218 @@ describe("2027 departure configuration", () => {
 
   it("keeps the price unapproved until the owner signs off", () => {
     expect(APTERA_COMMERCIALS.priceApproval.approved).toBe(false);
+  });
+
+  it("has no vehicle size confirmed and only unverified guide reservations on any real date", () => {
+    for (const d of APTERA_DEPARTURES_2027) {
+      expect(d.supplier.vehicles).toEqual({ minivan6: "unconfirmed", sprinter10: "unconfirmed", sprinter19: "manual_only" });
+      expect(d.supplier.guide).toBe("reserved");
+      expect(d.supplier.guideReservationVerified).toBe(false);
+      expect(departureCapacity(d)).toBe(0);
+    }
+  });
+});
+
+const COSTS = JSON.stringify({
+  currency: "EUR",
+  vehicleCents: { minivan6: 11100, sprinter10: 22200, sprinter19: 33300 },
+  guideCents: 4400,
+  stripeFeePercent: 2.5,
+  stripeFeeFixedCents: 25,
+});
+
+describe("vehicle allocation (6 -> 7 -> 6)", () => {
+  const op = { "X-Chania-Operator-Token": "operator-unit-token" };
+  const allocation = (id = SPRINTER) => db.query<Json>(`SELECT * FROM departure_allocations WHERE departure_id = ?`, id)[0];
+
+  it("lets simultaneous checkouts cross the 6/7 boundary only when the Sprinter is confirmed", async () => {
+    await checkout(body({ departureId: SPRINTER, guests: { adults: 5, children: 0, infants: 0 } }));
+    const pair = await Promise.all([
+      checkout(body({ departureId: SPRINTER, guests: { adults: 2, children: 0, infants: 0 }, customer: { name: "A One", email: "a1@example.com", phone: "+447700900011" } })),
+      checkout(body({ departureId: SPRINTER, guests: { adults: 2, children: 0, infants: 0 }, customer: { name: "B Two", email: "b2@example.com", phone: "+447700900012" } })),
+    ]);
+    expect(pair.map((r) => r.status)).toEqual([200, 200]);
+    expect(allocation()).toMatchObject({ occupied_seats: 9, vehicle: "sprinter10" });
+
+    // Same race on the minivan-only departure: never more than 6 seats, never a partial booking.
+    await checkout(body({ guests: { adults: 5, children: 0, infants: 0 } }));
+    const race = await Promise.all([
+      checkout(body({ guests: { adults: 1, children: 0, infants: 0 }, customer: { name: "C Three", email: "c3@example.com", phone: "+447700900013" } })),
+      checkout(body({ guests: { adults: 2, children: 0, infants: 0 }, customer: { name: "D Four", email: "d4@example.com", phone: "+447700900014" } })),
+    ]);
+    expect(race.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(race.find((r) => r.status === 409)!.json.message).toMatch(/full|Only 1 seat left/);
+    expect(allocation(ONE_VAN)).toMatchObject({ occupied_seats: 6, vehicle: "minivan6" });
+  });
+
+  it("never sells past 10 under simultaneous checkouts", async () => {
+    await checkout(body({ departureId: SPRINTER, guests: { adults: 8, children: 0, infants: 0 } }));
+    const results = await Promise.all(
+      [1, 2, 3].map((i) =>
+        checkout(body({ departureId: SPRINTER, guests: { adults: 2, children: 0, infants: 0 }, customer: { name: `Racer ${i}`, email: `r${i}@example.com`, phone: `+44770090002${i}` } })),
+      ),
+    );
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(allocation()).toMatchObject({ occupied_seats: 10, vehicle: "sprinter10" });
+    const taken = db.query<Json>(`SELECT SUM(seats) AS n FROM seat_holds WHERE departure_id = ? AND status = 'held'`, SPRINTER)[0].n;
+    expect(taken).toBe(10);
+  });
+
+  it("upgrades to the Sprinter when the 7th seat is paid and recomputes to the minivan after a cancellation", async () => {
+    const four = await checkout(body({ departureId: SPRINTER, guests: { adults: 4, children: 0, infants: 0 } }));
+    await payFor(four.json.sessionId);
+    expect(allocation()).toMatchObject({ paid_seats: 4, paid_vehicle: "minivan6" });
+    expect(alerts("vehicle_allocation_changed")).toHaveLength(0);
+
+    const three = await checkout(body({ departureId: SPRINTER, guests: { adults: 2, children: 0, infants: 1 } }));
+    await payFor(three.json.sessionId);
+    expect(allocation()).toMatchObject({ paid_seats: 7, paid_vehicle: "sprinter10" });
+    const up = alerts("vehicle_allocation_changed");
+    expect(up).toHaveLength(1);
+    expect(up[0].severity).toBe("warning");
+    expect(up[0].message).toMatch(/6-seat minivan to 10-seat Sprinter/);
+
+    const decline = await call("POST", "/api/bookings/operator/decline", { reference: three.json.reference }, op);
+    expect(decline.json.ok).toBe(true);
+    expect(allocation()).toMatchObject({ paid_seats: 4, paid_vehicle: "minivan6", notified_vehicle: "minivan6" });
+    const notices = alerts("vehicle_allocation_changed");
+    expect(notices).toHaveLength(2);
+    expect(notices.map((a) => a.message).join(" ")).toMatch(/10-seat Sprinter to 6-seat minivan/);
+    // Admin notices go to the Wow A Tour inbox only; nothing is addressed to the supplier.
+    for (const m of db.query<Json>(`SELECT kind, payload_json FROM email_outbox WHERE kind NOT LIKE 'customer_%'`)) {
+      expect(JSON.parse(m.payload_json).to).toBe("info@wowatour.com");
+    }
+  });
+
+  it("raises one vehicle notice when concurrent payments race to report the same change", async () => {
+    const four = await checkout(body({ departureId: SPRINTER, guests: { adults: 4, children: 0, infants: 0 } }));
+    await payFor(four.json.sessionId);
+    db.sqlite.prepare(`UPDATE departure_allocations SET paid_seats = 7, paid_vehicle = 'sprinter10' WHERE departure_id = ?`).run(SPRINTER);
+    const raised = await Promise.all([notifyAllocationChanges(env), notifyAllocationChanges(env), notifyAllocationChanges(env)]);
+    expect(raised.reduce((a, b) => a + b, 0)).toBe(1);
+    expect(alerts("vehicle_allocation_changed")).toHaveLength(1);
+  });
+
+  it("recomputes the allocation when an unpaid hold lapses", async () => {
+    await checkout(body({ departureId: SPRINTER, guests: { adults: 7, children: 0, infants: 0 } }));
+    expect(allocation()).toMatchObject({ occupied_seats: 7, vehicle: "sprinter10" });
+    vi.setSystemTime(new Date(Date.now() + 45 * 60_000));
+    await runScheduledJobs(env);
+    expect(allocation()).toMatchObject({ occupied_seats: 0, vehicle: null });
+  });
+
+  it("requires a supplier reference and a vehicle that fits the paid seats to confirm", async () => {
+    const res = await checkout(body({ departureId: SPRINTER, guests: { adults: 8, children: 0, infants: 0 } }));
+    await payFor(res.json.sessionId);
+    const noRef = await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, vehicle: "sprinter10" }, op);
+    expect(noRef.json.code).toBe("SUPPLIER_REFERENCE_REQUIRED");
+    const noVehicle = await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, supplierReference: "SUP-8" }, op);
+    expect(noVehicle.json.code).toBe("VEHICLE_REQUIRED");
+    const tooSmall = await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, supplierReference: "SUP-8", vehicle: "minivan6" }, op);
+    expect(tooSmall.json.code).toBe("VEHICLE_TOO_SMALL");
+    const ok = await call("POST", "/api/bookings/operator/confirm", { reference: res.json.reference, supplierReference: "SUP-8", vehicle: "sprinter10" }, op);
+    expect(ok.json.status).toBe("confirmed");
+    expect(booking(res.json.reference)).toMatchObject({ supplier_reference: "SUP-8", supplier_vehicle: "sprinter10" });
+  });
+});
+
+describe("T-7 day / T-72h viability alerts (alert only)", () => {
+  it("warns below minimum and on a projected loss at T-7 days, without cancelling or refunding", async () => {
+    const e = makeEnv({ SUPPLIER_COSTS_JSON: COSTS });
+    const res = await checkout(body({ guests: { adults: 1, children: 0, infants: 0 } }), e);
+    await payFor(res.json.sessionId);
+    // TEST-2027-05-12-A arrives 2027-05-12 05:00Z.
+    vi.setSystemTime(new Date("2027-05-05T04:00:00Z"));
+    expect((await runScheduledJobs(e)).viability.belowMinimum).toEqual([]);
+    vi.setSystemTime(new Date("2027-05-05T06:00:00Z"));
+    const report = await runScheduledJobs(e);
+    expect(report.viability.belowMinimum).toEqual([ONE_VAN]);
+    expect(report.viability.projectedLoss).toEqual([ONE_VAN]);
+    const loss = alerts("projected_loss")[0];
+    expect(loss.message).toMatch(/T-168h/);
+    expect(alerts("below_minimum_warning")).toHaveLength(1);
+    expect(booking(res.json.reference).status).toBe("requested");
+    expect(stripe.refunds).toHaveLength(0);
+    // Second window (T-72h) raises its own warning once; re-runs do not duplicate.
+    vi.setSystemTime(new Date("2027-05-09T06:00:00Z"));
+    await runScheduledJobs(e);
+    await runScheduledJobs(e);
+    expect(alerts("below_minimum_warning")).toHaveLength(2);
+    expect(alerts("projected_loss")).toHaveLength(2);
+  });
+
+  it("does not warn of a loss once the paid seats cover the vehicle", async () => {
+    const e = makeEnv({ SUPPLIER_COSTS_JSON: COSTS });
+    const res = await checkout(body({ guests: { adults: 4, children: 0, infants: 0 } }), e);
+    await payFor(res.json.sessionId);
+    vi.setSystemTime(new Date("2027-05-05T06:00:00Z"));
+    const report = await runScheduledJobs(e);
+    expect(report.viability).toEqual({ belowMinimum: [], projectedLoss: [], sprinterUnconfirmed: [] });
+  });
+
+  it("skips the loss check (but still warns on the minimum) when no private cost model is configured", async () => {
+    const res = await checkout(body({ guests: { adults: 1, children: 0, infants: 0 } }));
+    await payFor(res.json.sessionId);
+    vi.setSystemTime(new Date("2027-05-05T06:00:00Z"));
+    const report = await runScheduledJobs(env);
+    expect(report.viability.belowMinimum).toEqual([ONE_VAN]);
+    expect(report.viability.projectedLoss).toEqual([]);
+  });
+
+  it("flags 7+ seats on a date without a confirmed Sprinter", async () => {
+    const first = await checkout(body({ guests: { adults: 6, children: 0, infants: 0 } }));
+    vi.setSystemTime(new Date(Date.now() + 45 * 60_000));
+    await runScheduledJobs(env);
+    const second = await checkout(body({ guests: { adults: 2, children: 0, infants: 0 } }));
+    await payFor(second.json.sessionId);
+    await payFor(first.json.sessionId);
+    // Ops records a 19-seat vehicle with consent for the late payment; the date now has 8 seats.
+    await call(
+      "POST",
+      "/api/bookings/operator/confirm",
+      { reference: first.json.reference, supplierReference: "SUP-X", vehicle: "sprinter19", largeVehicleConsent: true },
+      { "X-Chania-Operator-Token": "operator-unit-token" },
+    );
+    const report = await runScheduledJobs(env);
+    expect(report.viability.sprinterUnconfirmed).toEqual([ONE_VAN]);
+    expect(alerts("sprinter_not_confirmed")[0].severity).toBe("critical");
+  });
+});
+
+describe("no supplier costs in public output", () => {
+  it("keeps the private cost model out of availability, checkout and customer emails", async () => {
+    const e = makeEnv({ SUPPLIER_COSTS_JSON: COSTS });
+    const res = await checkout(body({ guests: { adults: 2, children: 0, infants: 0 } }), e);
+    await payFor(res.json.sessionId);
+    const avail = await call("GET", `/api/bookings/availability?productId=${PRODUCT}`, undefined, {}, e);
+    const publicText = [
+      JSON.stringify(avail.json),
+      JSON.stringify(res.json),
+      JSON.stringify(stripe.createCalls),
+      ...outbox(res.json.reference).filter((m) => m.kind.startsWith("customer")).map((m) => m.payload_json),
+    ].join("\n");
+    for (const secret of ["111", "222", "333", "44.00", "11100", "22200", "33300", "4400", "vehicleCents", "guideCents"]) {
+      expect(publicText).not.toContain(secret);
+    }
+  });
+});
+
+describe("Stripe Checkout session settings", () => {
+  it("charges EUR only (Adaptive Pricing off per session) and adds the configured statement suffix", async () => {
+    await checkout(body(), makeEnv({ STRIPE_STATEMENT_DESCRIPTOR_SUFFIX: "chania" }));
+    const params = stripe.createCalls.at(-1)!.params as Json;
+    expect(params.adaptive_pricing).toEqual({ enabled: false });
+    expect(params.payment_intent_data.statement_descriptor_suffix).toBe("CHANIA");
+    expect(params.line_items[0].price_data.currency).toBe("eur");
+  });
+
+  it("omits the suffix when unset or invalid, and can defer to the account currency setting", async () => {
+    await checkout(body(), makeEnv({ STRIPE_STATEMENT_DESCRIPTOR_SUFFIX: "WAY TOO LONG SUFFIX", STRIPE_ADAPTIVE_PRICING: "account_default" }));
+    const params = stripe.createCalls.at(-1)!.params as Json;
+    expect(params.adaptive_pricing).toBeUndefined();
+    expect(params.payment_intent_data.statement_descriptor_suffix).toBeUndefined();
+    expect(validDescriptorSuffix("CH*NIA")).toBeNull();
+    expect(validDescriptorSuffix("1234")).toBeNull();
+    expect(validDescriptorSuffix("Aptera 2027")).toBe("APTERA 2027");
   });
 });

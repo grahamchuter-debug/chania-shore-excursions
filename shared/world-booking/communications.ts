@@ -100,14 +100,14 @@ export function requestedCustomerEmail(input: {
   const guestsLabel = guestCountLabel(input.product, input.guests);
   const shell: CustomerEmailShellInput = {
     brand: input.brand,
-    preheader: "Payment received — your excursion is not confirmed yet.",
+    preheader: "Payment received — your booking is provisional until we confirm it.",
     eyebrow: input.brand.siteName,
     headline: "We've received your booking request and payment",
-    statusLabel: "Payment received · Not yet confirmed",
+    statusLabel: "Payment received · Provisional, not yet confirmed",
     statusTone: "awaiting",
     introParagraphs: [
       `Thanks ${firstName}. We've received your booking request and your payment.`,
-      "This email is your payment receipt and booking acknowledgement. It is not a confirmation of your excursion.",
+      "This email is your booking acknowledgement and record of payment. Your booking is provisional: it is not a confirmation of your excursion.",
     ],
     summaryRows: baseSummaryRows({
       reference: input.reference,
@@ -122,7 +122,7 @@ export function requestedCustomerEmail(input: {
       paragraphs: [
         "This small-group departure runs once the minimum number of guests is reached and our local partner confirms the vehicle and guide for your date.",
         "We'll email you again when your places are confirmed. Meeting point and joining instructions are sent with that confirmation — please don't rely on any other arrangements until then.",
-        "If the excursion cannot be confirmed, including if the minimum number of guests is not reached, the full amount you paid will be refunded to your original payment method.",
+        "If we cancel the departure for any reason, including too few passengers, you receive a full refund of the amount you paid, to your original payment method.",
       ],
     },
   };

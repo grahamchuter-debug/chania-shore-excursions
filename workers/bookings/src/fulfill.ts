@@ -11,6 +11,7 @@ import { departureCapacity, departureSaleBlock, statusAfterPaymentSuccess } from
 import { raiseOpsAlert, type AlertKind } from "./alerts";
 import { allowUnapprovedPriceInTest, scheduledProduct, workerRuntime, type CatalogueEnv } from "./catalogue";
 import { acquireSeats, convertHoldToPaid, departurePaidSummary, releaseSeats, releaseUnpaidHold } from "./inventory";
+import { notifyAllocationChanges } from "./vehicles";
 
 type DbEnv = { DB: D1Database };
 type FulfilEnv = DbEnv & CatalogueEnv & { OPS_ALERT_EMAIL?: string };
@@ -139,6 +140,11 @@ export async function fulfillPaidBooking(
       departureId: booking.departure_id,
       stripeObjectId: extras?.paymentIntentId ?? null,
     });
+  }
+  try {
+    await notifyAllocationChanges(env);
+  } catch (err) {
+    console.error("allocation_notice_failed", String(err).slice(0, 200));
   }
   return (await getBookingByReference(env, booking.booking_reference)) ?? booking;
 }

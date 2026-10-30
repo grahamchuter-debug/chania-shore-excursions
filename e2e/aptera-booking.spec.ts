@@ -112,6 +112,15 @@ test.describe("Aptera booking — staging", () => {
     const robots = await page.locator('meta[name="robots"]').getAttribute("content");
     expect(robots).toMatch(/noindex/);
     await expect(page.getByTestId("departure-list")).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const header = document.querySelector("header")!.getBoundingClientRect();
+          const h1 = document.querySelector("h1")!.getBoundingClientRect();
+          return h1.top >= header.bottom;
+        }),
+      )
+      .toBe(true);
     await shot(page, info, "03-book-page");
   });
 
@@ -121,18 +130,29 @@ test.describe("Aptera booking — staging", () => {
     await expect(page.getByTestId("departure-TEST-2027-05-11-TUESDAY")).toBeDisabled();
     await expect(page.getByTestId("departure-TEST-2026-10-31-CUTOFF")).toBeDisabled();
     await expect(page.getByTestId("departure-APT-2027-05-12")).toBeDisabled();
-    const dep = page.getByTestId("departure-TEST-2027-10-06-D");
-    await dep.click();
-    // Parallel runs hold seats on this departure, so the cap is min(6, seats left now).
-    const left = Number((await dep.innerText()).match(/\b(\d{1,2}) seats? left/)?.[1] ?? 6);
-    const cap = String(Math.min(6, left));
-    for (let i = 0; i < 10 && (await page.getByTestId("adults-plus").isEnabled()); i++) {
-      await page.getByTestId("adults-plus").click();
+    // Minivan-only departures stop at 6; a confirmed Sprinter allows up to 10. Parallel runs hold
+    // seats, so each cap is min(vehicle seats, seats left now).
+    for (const [id, vehicleSeats, step] of [
+      ["TEST-2027-09-15-C", 6, "04-max-six-seats"],
+      ["TEST-2027-10-06-D", 10, "04b-max-ten-seats"],
+    ] as const) {
+      const dep = page.getByTestId(`departure-${id}`);
+      await dep.click();
+      const left = Number((await dep.innerText()).match(/\b(\d{1,2}) seats? left/)?.[1] ?? vehicleSeats);
+      const cap = Math.min(vehicleSeats, left);
+      for (let i = 0; i < 12 && (await page.getByTestId("adults-plus").isEnabled()); i++) {
+        await page.getByTestId("adults-plus").click();
+      }
+      await expect(page.getByTestId("adults-count")).toHaveText(String(cap));
+      await expect(page.getByTestId("adults-plus")).toBeDisabled();
+      await expect(page.getByTestId("infants-plus")).toBeDisabled();
+      await expect(page.getByTestId("price-breakdown")).toContainText("€154");
+      await expect(page.getByTestId("total")).toContainText(`€${(154 * cap).toLocaleString("en-GB")}`);
+      await shot(page, info, step);
+      for (let i = 0; i < 12 && (await page.getByTestId("adults-minus").isEnabled()); i++) {
+        await page.getByTestId("adults-minus").click();
+      }
     }
-    await expect(page.getByTestId("adults-count")).toHaveText(cap);
-    await expect(page.getByTestId("adults-plus")).toBeDisabled();
-    await expect(page.getByTestId("infants-plus")).toBeDisabled();
-    await shot(page, info, "04-max-six-seats");
   });
 
   test("pays with 4242 in Stripe test checkout and returns to an unconfirmed receipt", async ({ page }, info) => {

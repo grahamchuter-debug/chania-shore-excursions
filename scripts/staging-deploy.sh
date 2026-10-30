@@ -8,6 +8,8 @@
 # Environment:
 #   STAGING_BRANCH        preview branch name (default aptera-booking-staging; "main"/"production" refused)
 #   STAGING_BOOKINGS_API  staging bookings Worker URL (default https://chania-bookings-staging.dark-violet-8d91.workers.dev)
+#   STAGING_ENQUIRY_ENDPOINT  enquiry endpoint baked into the preview (default "disabled": the form sends nothing;
+#                         the production wowatour-enquiries service is refused)
 #
 # The preview URL is https://<STAGING_BRANCH>.chania-shore-excursions.pages.dev, which _headers
 # serves with X-Robots-Tag: noindex.
@@ -29,6 +31,8 @@ case "$STAGING_BRANCH" in
   main | master | production | "") fail "refusing preview branch '$STAGING_BRANCH': that is (or could be) production" ;;
 esac
 [[ "$STAGING_BOOKINGS_API" == *staging* ]] || fail "STAGING_BOOKINGS_API must be a staging Worker (got $STAGING_BOOKINGS_API)"
+STAGING_ENQUIRY_ENDPOINT="${STAGING_ENQUIRY_ENDPOINT:-disabled}"
+[[ "$STAGING_ENQUIRY_ENDPOINT" != *wowatour-enquiries* ]] || fail "STAGING_ENQUIRY_ENDPOINT must not be the production enquiry service"
 echo "Pages project $PROJECT, preview branch $STAGING_BRANCH"
 echo "Bookings API  $STAGING_BOOKINGS_API (Stripe TEST)"
 
@@ -40,6 +44,7 @@ npm test
 step "Build (booking runtime: test)"
 NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=test \
 NEXT_PUBLIC_BOOKINGS_API_URL="$STAGING_BOOKINGS_API" \
+NEXT_PUBLIC_ENQUIRY_ENDPOINT="$STAGING_ENQUIRY_ENDPOINT" \
 ALLOW_NON_PRODUCTION_BOOKING_BUILD=1 \
   npm run build
 

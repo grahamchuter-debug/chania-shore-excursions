@@ -10,7 +10,9 @@ import { syncBookingsToOps } from "./ops-sync";
 import { createStripe } from "./stripe";
 import { StripeModeError } from "./stripe-guard";
 import { raiseOpsAlert } from "./alerts";
-import { forcePaidHold, releaseSeats } from "./inventory";
+import { departurePaidSummary, forcePaidHold, releaseSeats } from "./inventory";
+import { VEHICLE_LABELS, VEHICLE_SEATS, type VehicleKey } from "../../../shared/world-booking/departures";
+import { notifyAllocationChanges } from "./vehicles";
 
 export type OperatorActionSource = "header" | "token" | "access";
 
@@ -69,18 +71,54 @@ export function normaliseSupplierReference(raw: unknown): string | null {
   return trimmed || null;
 }
 
+export function normaliseVehicle(raw: unknown): VehicleKey | null {
+  return typeof raw === "string" && raw in VEHICLE_SEATS ? (raw as VehicleKey) : null;
+}
+
+/**
+ * Confirming a booking means the supplier has confirmed a specific vehicle for the departure:
+ * the operator records the supplier's reference and the vehicle, which must fit every paid seat.
+ * The 19-seat vehicle is a manual path that also needs the customer's recorded consent.
+ */
+async function vehicleProblem(
+  env: Env,
+  booking: NonNullable<Awaited<ReturnType<typeof getBookingByReference>>>,
+  vehicle: VehicleKey,
+  largeVehicleConsent: boolean,
+): Promise<string | null> {
+  if (vehicle === "sprinter19" && !largeVehicleConsent) {
+    return "The 19-seat vehicle is a manual exception: record the customer's consent before confirming it.";
+  }
+  if (!booking.departure_id) return null;
+  const summary = await departurePaidSummary(env, booking.departure_id);
+  const seats = Math.max(summary.paidSeats, booking.seats ?? booking.guest_count);
+  if (VEHICLE_SEATS[vehicle] < seats) {
+    return `The ${VEHICLE_LABELS[vehicle]} cannot carry the ${seats} paid seats on this departure. Choose a larger vehicle confirmed by the supplier.`;
+  }
+  return null;
+}
+
 export async function confirmBooking(
   env: Env,
   reference: string,
   ctx: OperatorActionContext,
-  options: { supplierReference?: string | null } = {},
+  options: { supplierReference?: string | null; vehicle?: string | null; largeVehicleConsent?: boolean } = {},
 ): Promise<ConfirmBookingResult> {
   const supplierReference = normaliseSupplierReference(options.supplierReference);
-  if (String(env.PAYMENTS_MODE) === "live" && !supplierReference) {
+  if (!supplierReference) {
     return {
       ok: false,
       code: "SUPPLIER_REFERENCE_REQUIRED",
       message: "Enter the supplier's confirmation reference before confirming.",
+      httpStatus: 400,
+    };
+  }
+  const vehicle = normaliseVehicle(options.vehicle);
+  if (!vehicle) {
+    return {
+      ok: false,
+      code: "VEHICLE_REQUIRED",
+      message: "Choose the vehicle the supplier confirmed (6-seat minivan or 10-seat Sprinter) before confirming.",
       httpStatus: 400,
     };
   }
@@ -179,6 +217,20 @@ export async function confirmBooking(
     };
   }
 
+  const problem = await vehicleProblem(env, booking, vehicle, options.largeVehicleConsent === true);
+  if (problem) {
+    await recordOperatorAudit(env, {
+      bookingReference: reference,
+      actionType: "confirm",
+      result: "vehicle_rejected",
+      source: ctx.source,
+      tokenId: ctx.tokenId,
+      actor: ctx.actor,
+      detail: vehicle,
+    });
+    return { ok: false, code: "VEHICLE_TOO_SMALL", message: problem, httpStatus: 409 };
+  }
+
   if (booking.status === "action_required" && booking.departure_id) {
     // The operator has secured capacity with the supplier outside the configured inventory.
     await forcePaidHold(env, {
@@ -190,6 +242,7 @@ export async function confirmBooking(
   await updateBookingState(env, booking.booking_reference, {
     status: "confirmed",
     supplier_reference: supplierReference,
+    supplier_vehicle: vehicle,
     action_reason: null,
   });
   const updated = await getBookingByReference(env, booking.booking_reference);
@@ -205,7 +258,7 @@ export async function confirmBooking(
     source: ctx.source,
     tokenId: ctx.tokenId,
     actor: ctx.actor,
-    detail: supplierReference ? `supplier_ref:${supplierReference}` : null,
+    detail: `supplier_ref:${supplierReference};vehicle:${vehicle}${options.largeVehicleConsent ? ";customer_consent:large_vehicle" : ""}`,
   });
   await syncBookingsToOps(env, { reference: booking.booking_reference });
 
@@ -334,6 +387,7 @@ export async function declineBooking(
       action_reason: null,
     });
     await releaseSeats(env, booking.booking_reference, "declined_refunded");
+    await notifyAllocationChanges(env).catch((err) => console.error("allocation_notice_failed", String(err).slice(0, 200)));
 
     const updated = await getBookingByReference(env, booking.booking_reference);
     if (updated) {

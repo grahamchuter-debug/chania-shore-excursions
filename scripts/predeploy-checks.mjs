@@ -59,7 +59,11 @@ check(
 check(/<meta name="robots" content="index, follow"\/>/.test(enquire) && enquire.includes('<link rel="canonical" href="https://chaniashoreexcursions.com/enquire/"/>'), "/enquire/: canonical /enquire/, index, follow");
 const chunkDir = join(OUT, "_next/static/chunks");
 const js = readdirSync(chunkDir).filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(chunkDir, f), "utf8")).join("\n");
-check(js.includes(PROD_ENDPOINT), "client JS posts to the production enquiry endpoint");
+if (STAGING) {
+  check(!js.includes(PROD_ENDPOINT) && !js.includes("wowatour-enquiries."), "staging: client JS never references the production enquiry endpoint");
+} else {
+  check(js.includes(PROD_ENDPOINT), "client JS posts to the production enquiry endpoint");
+}
 check(!/https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)[:/]/.test(js) && !/enquiries\.test\//.test(js), "client JS contains no loopback or test endpoint");
 check(/"chania"/.test(js), 'client JS sends siteId "chania"');
 

@@ -9,21 +9,29 @@ function operatorAllowed(request: Request, env: Env): boolean {
   return Boolean(header && header === expected);
 }
 
-async function readBody(request: Request): Promise<{ reference: string | null; supplierReference: string | null }> {
-  const body = (await request.json().catch(() => null)) as { reference?: unknown; supplierReference?: unknown } | null;
+async function readBody(
+  request: Request,
+): Promise<{ reference: string | null; supplierReference: string | null; vehicle: string | null; largeVehicleConsent: boolean }> {
+  const body = (await request.json().catch(() => null)) as {
+    reference?: unknown;
+    supplierReference?: unknown;
+    vehicle?: unknown;
+    largeVehicleConsent?: unknown;
+  } | null;
   const reference = typeof body?.reference === "string" ? body.reference.trim() : "";
   const supplierReference = typeof body?.supplierReference === "string" ? body.supplierReference : null;
-  return { reference: reference || null, supplierReference };
+  const vehicle = typeof body?.vehicle === "string" ? body.vehicle : null;
+  return { reference: reference || null, supplierReference, vehicle, largeVehicleConsent: body?.largeVehicleConsent === true };
 }
 
 export async function handleOperatorConfirm(request: Request, env: Env): Promise<Response> {
   if (!operatorAllowed(request, env)) {
     return jsonResponse({ ok: false, code: "OPERATOR_FORBIDDEN", message: "Operator confirm requires authentication." }, 403);
   }
-  const { reference, supplierReference } = await readBody(request);
+  const { reference, supplierReference, vehicle, largeVehicleConsent } = await readBody(request);
   if (!reference) return jsonResponse({ ok: false, code: "REFERENCE", message: "Booking reference is required." }, 400);
 
-  const result = await confirmBooking(env, reference, { source: "header" }, { supplierReference });
+  const result = await confirmBooking(env, reference, { source: "header" }, { supplierReference, vehicle, largeVehicleConsent });
   if (!result.ok) {
     return jsonResponse({ ok: false, code: result.code, message: result.message }, result.httpStatus);
   }

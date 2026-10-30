@@ -13,6 +13,7 @@ import {
   quoteCents,
   seatLimit,
   seatsFor,
+  singleSeatPrice,
   statusLabel,
   type Availability,
   type Departure,
@@ -119,7 +120,9 @@ export function ApteraBookingEngine() {
 
   const data = load.kind === "ready" ? load.data : null;
   const departure: Departure | undefined = data?.departures.find((d) => d.id === departureId);
-  const limit = seatLimit(departure, data?.maxSeatsPerBooking ?? 6);
+  const limit = seatLimit(departure, data?.maxSeatsPerBooking ?? 10);
+  const minimum = departure?.minimumPaidSeats ?? data?.minimumPaidSeats ?? 4;
+  const decisionHours = data?.operateDecisionHours ?? 72;
   const seats = seatsFor(guests);
   const totalCents = data?.pricing ? quoteCents(data.pricing, guests) : null;
   const problems = guestProblems(guests, ages, limit);
@@ -253,8 +256,13 @@ export function ApteraBookingEngine() {
       <fieldset disabled={!departure}>
         <legend className="font-display text-2xl font-semibold text-gray-900">2. Who&apos;s coming?</legend>
         <p className="mt-2 text-sm text-gray-600">
-          Small group: up to 6 guests per Mercedes minivan. Everyone needs a seat, including infants. Child seats are free when you tell us children&apos;s ages.
+          Guided small group, maximum {load.data.maxGroupSize ?? 10} passengers. Everyone takes a seat and pays the seat price, including infants. Child seats are free when you tell us children&apos;s ages.
         </p>
+        {departure && departure.seatCap != null && departure.seatCap < (load.data.maxGroupSize ?? 10) && (
+          <p className="mt-2 text-sm text-gray-600" data-testid="seat-cap-note">
+            This date currently takes up to {departure.seatCap} guests. For a larger party, <Link className="underline" href={enquiryHref(APTERA_BOOKING.excursionSlug)}>ask us</Link>.
+          </p>
+        )}
         <div className="mt-4 divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white px-4">
           <Stepper label="Adults" hint="Age 12+" value={guests.adults} min={1} max={guests.adults + (limit - seats)} onChange={(n) => updateGuests({ ...guests, adults: n })} testId="adults" />
           <Stepper label="Children" hint="Age 2–11" value={guests.children} min={0} max={guests.children + (limit - seats)} onChange={(n) => updateGuests({ ...guests, children: n })} testId="children" />
@@ -316,7 +324,7 @@ export function ApteraBookingEngine() {
         <label className="flex gap-3 text-sm text-gray-800">
           <input type="checkbox" className="mt-1 h-5 w-5" checked={ackMinimum} onChange={(e) => setAckMinimum(e.target.checked)} data-testid="ack-minimum" />
           <span>
-            {`I understand the departure needs at least ${departure?.minimumPaidSeats ?? load.data.minimumPaidSeats} paying guests and our local partner's confirmation of vehicle and guide. If it can't be confirmed, I get a full refund.`}
+            {`I understand my booking is provisional: the departure needs at least ${minimum} paying passengers (infants included) and our local partner's confirmation of vehicle and guide. You decide whether it runs no later than ${decisionHours} hours before my ship arrives, and if you cancel for any reason I get a full refund.`}
           </span>
         </label>
         <label className="flex gap-3 text-sm text-gray-800">
@@ -336,10 +344,16 @@ export function ApteraBookingEngine() {
                 {formatMoney(totalCents, load.data.pricing.currency)}
               </span>
             </div>
-            <p className="mt-1 text-xs text-gray-600">
-              Adult {formatMoney(load.data.pricing.adult * 100, load.data.pricing.currency)}
-              {load.data.pricing.child != null && ` · Child ${formatMoney(load.data.pricing.child * 100, load.data.pricing.currency)}`}
-              {load.data.pricing.infant != null && ` · Infant seat ${formatMoney(load.data.pricing.infant * 100, load.data.pricing.currency)}`}
+            <p className="mt-1 text-xs text-gray-600" data-testid="price-breakdown">
+              {singleSeatPrice(load.data.pricing) ? (
+                `${formatMoney(load.data.pricing.adult * 100, load.data.pricing.currency)} per seat, every age`
+              ) : (
+                <>
+                  Adult {formatMoney(load.data.pricing.adult * 100, load.data.pricing.currency)}
+                  {load.data.pricing.child != null && ` · Child ${formatMoney(load.data.pricing.child * 100, load.data.pricing.currency)}`}
+                  {load.data.pricing.infant != null && ` · Infant seat ${formatMoney(load.data.pricing.infant * 100, load.data.pricing.currency)}`}
+                </>
+              )}
               {load.data.pricing.proposedNotApproved && " · PROPOSED price (staging only)"}
             </p>
           </>
@@ -360,7 +374,7 @@ export function ApteraBookingEngine() {
           {submitting ? "Opening secure payment…" : "Continue to secure payment"}
         </button>
         <p className="mt-3 text-xs text-gray-600">
-          Payment is taken securely by Stripe. You&apos;ll receive a payment receipt and booking acknowledgement straight away; confirmation follows by email once your departure is confirmed.
+          Payment is taken securely by Stripe in euros. We&apos;ll email your booking acknowledgement with your payment details straight away. Your booking stays provisional until we email your confirmation.
         </p>
       </div>
     </form>
