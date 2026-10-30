@@ -72,8 +72,9 @@ test.describe("Falassarna draft — staging", () => {
     expect(await robots(page)).toMatch(/noindex/);
     await expect(page.getByTestId("draft-banner")).toBeVisible();
     await expect(page.getByTestId("image-credit")).toContainText(/CC0/);
-    const loaded = await page.locator('img[src="/images/drafts/falassarna-beach.jpg"]').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
-    expect(loaded).toBe(true);
+    const image = page.locator('img[src="/images/drafts/falassarna-beach.jpg"]');
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
     await expect(page.locator('[data-booking-module="panel"]')).toHaveCount(1);
     await shot(page, info, "23-fal-draft");
   });
