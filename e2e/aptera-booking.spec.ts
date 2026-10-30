@@ -138,7 +138,7 @@ test.describe("Aptera booking — staging", () => {
     ] as const) {
       const dep = page.getByTestId(`departure-${id}`);
       await dep.click();
-      const left = Number((await dep.innerText()).match(/\b(\d{1,2}) seats? left/)?.[1] ?? vehicleSeats);
+      const left = Number((await dep.innerText()).match(/\b(\d{1,2})(?: seats?)? left/)?.[1] ?? vehicleSeats);
       const cap = Math.min(vehicleSeats, left);
       for (let i = 0; i < 12 && (await page.getByTestId("adults-plus").isEnabled()); i++) {
         await page.getByTestId("adults-plus").click();
