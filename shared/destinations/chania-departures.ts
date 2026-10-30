@@ -102,18 +102,39 @@ export const APTERA_VEHICLE_CONFIRMATION: VehicleConfirmationRecord = {
   confirmedOn: "2026-10-30",
   writtenReference: null,
   writtenCopyFiled: false,
+  evidenceSha256: null,
   writtenCopyStatus: "Owner states the supplier's written email confirmation for all 16 dates was received; copy to be filed.",
 };
 
+export type GuideCoverageEntry = {
+  confirmed: boolean;
+  /** e.g. "2026-11-02 email" (no supplier name, address or text: this repository is public). */
+  writtenReference: string | null;
+  /** SHA-256 of the filed evidence file (private evidence folder, ops worktree), from file-supplier-evidence. */
+  evidenceSha256: string | null;
+};
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
 /**
- * Written guide coverage per Aptera date: set `confirmed` (and the supplier's written reference) only when
- * the supplier confirms in writing that a licensed guide covers that exact date. Named guides are not needed.
+ * A date counts as covered only with all three: the flag, a written reference and the SHA-256 of the filed
+ * evidence. A flag without an evidence hash is ignored by the release gate (and fails the unit tests).
  */
-export const APTERA_GUIDE_COVERAGE: Readonly<Record<string, { confirmed: boolean; writtenReference: string | null }>> = Object.fromEntries(
+export function guideCoverageVerified(entry: GuideCoverageEntry | undefined): boolean {
+  return Boolean(entry?.confirmed && entry.writtenReference?.trim() && entry.evidenceSha256 && SHA256_HEX.test(entry.evidenceSha256));
+}
+
+/**
+ * Written guide coverage per Aptera date: set `confirmed`, the written reference and the evidence hash only
+ * when the supplier confirms in writing that a licensed guide covers that exact date (named guides are not
+ * needed). Use the ops worktree's `node scripts/file-supplier-evidence.mjs emit-coverage` to produce the
+ * entries from owner-confirmed evidence; never edit a date to `confirmed: true` by hand without its hash.
+ */
+export const APTERA_GUIDE_COVERAGE: Readonly<Record<string, GuideCoverageEntry>> = Object.fromEntries(
   [
     "2027-05-06", "2027-05-12", "2027-05-19", "2027-06-02", "2027-06-11", "2027-06-14", "2027-07-09", "2027-07-23",
     "2027-08-05", "2027-08-30", "2027-09-03", "2027-09-15", "2027-09-23", "2027-10-06", "2027-10-15", "2027-10-21",
-  ].map((date) => [date, { confirmed: false, writtenReference: null }]),
+  ].map((date) => [date, { confirmed: false, writtenReference: null, evidenceSha256: null }]),
 );
 
 const APTERA_CONFIRMED_VEHICLES: VehicleAvailability = { minivan6: "confirmed", sprinter10: "confirmed", sprinter19: "manual_only" };
@@ -139,7 +160,7 @@ function tier1(
       notes: [VEHICLE_NOTE, GUIDE_NOTE],
       vehicles: APTERA_CONFIRMED_VEHICLES,
       vehicleConfirmation: APTERA_VEHICLE_CONFIRMATION,
-      guideReservationVerified: APTERA_GUIDE_COVERAGE[date]?.confirmed === true,
+      guideReservationVerified: guideCoverageVerified(APTERA_GUIDE_COVERAGE[date]),
     },
     "Tier 1 supplier list (Chania 2027 analysis, cruisetimetables.com scrape 2026-08-09); re-checked against the raw source and the owner's confirmed list 2026-10-30",
   );

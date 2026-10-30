@@ -52,6 +52,8 @@ export type VehicleConfirmationRecord = {
   /** The supplier's written reference for the confirmation; null until a written copy is filed. */
   writtenReference: string | null;
   writtenCopyFiled: boolean;
+  /** SHA-256 of the filed written copy; `writtenCopyFiled: true` is only valid with this hash. */
+  evidenceSha256?: string | null;
   /** What the owner has said about the written copy while it is not yet filed. */
   writtenCopyStatus?: string;
 };
