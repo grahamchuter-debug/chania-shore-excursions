@@ -23,8 +23,12 @@ const browsers = {
   firefox: devices["Desktop Firefox"],
 } as const;
 
+/** E2E_PROFILE=booking-live runs only the booking-live rehearsal spec; the default runs the staging (test) specs. */
+const bookingLive = process.env.E2E_PROFILE === "booking-live";
+
 export default defineConfig({
   testDir: "e2e",
+  ...(bookingLive ? { testMatch: "booking-live.spec.ts" } : { testIgnore: "booking-live.spec.ts" }),
   timeout: 180_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,
