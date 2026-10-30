@@ -1,4 +1,5 @@
 import { supplierRoutingIsPlaceholder } from "../../../shared/world-booking";
+import { isLiveStripeSecret } from "./stripe-guard";
 import type { BookableProductConfig } from "../../../shared/world-booking/types";
 
 /**
@@ -37,7 +38,7 @@ export function liveReadinessGaps(
   if (!bookingsAreEnabled(env)) gaps.push("bookings_disabled");
   if (!env.DB) gaps.push("d1_binding");
   const secret = typeof env.STRIPE_SECRET_KEY === "string" ? env.STRIPE_SECRET_KEY.trim() : "";
-  if (!secret.startsWith("sk_live_")) gaps.push("stripe_live_secret");
+  if (!isLiveStripeSecret(secret)) gaps.push("stripe_live_secret");
   if (!env.STRIPE_WEBHOOK_SECRET?.trim()) gaps.push("webhook_secret");
   if (!(env.SITE_BASE_URL || "").includes("chaniashoreexcursions.com")) gaps.push("site_base_url");
   if (!product || supplierRoutingIsPlaceholder(product)) gaps.push("supplier_routing");
@@ -87,7 +88,7 @@ export function liveCheckoutBlock(
     };
   }
   const secret = typeof env.STRIPE_SECRET_KEY === "string" ? env.STRIPE_SECRET_KEY.trim() : "";
-  if (!secret.startsWith("sk_live_")) {
+  if (!isLiveStripeSecret(secret)) {
     return {
       code: "LIVE_SECRET_REQUIRED",
       message: "Live Checkout requires a Stripe live secret. No payment was taken.",

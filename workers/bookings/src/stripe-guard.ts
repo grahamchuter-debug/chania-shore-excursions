@@ -9,7 +9,7 @@ export class StripeModeError extends Error {
 }
 
 /**
- * Fail closed for TEST mode: only `sk_test_` keys are allowed.
+ * Fail closed for TEST mode: only `sk_test_` or restricted `rk_test_` keys are allowed.
  * `sk_live_` / `rk_live_` / anything else is rejected.
  */
 export function assertStripeTestSecret(key: string | undefined | null): string {
@@ -20,17 +20,17 @@ export function assertStripeTestSecret(key: string | undefined | null): string {
       "A live Stripe secret was supplied. Chania TEST payments refuse live keys and will not create Checkout.",
     );
   }
-  if (!value.startsWith("sk_test_")) {
+  if (!value.startsWith("sk_test_") && !value.startsWith("rk_test_")) {
     throw new StripeModeError(
       "MISSING_TEST_KEY",
-      "STRIPE_SECRET_KEY must be a Stripe TEST secret starting with sk_test_.",
+      "STRIPE_SECRET_KEY must be a Stripe TEST secret starting with sk_test_ or rk_test_.",
     );
   }
   return value;
 }
 
 /**
- * Fail closed for LIVE mode: only `sk_live_` keys are allowed.
+ * Fail closed for LIVE mode: only `sk_live_` or restricted `rk_live_` keys are allowed (restricted preferred).
  * TEST secrets must never create live Checkout.
  */
 export function assertStripeLiveSecret(key: string | undefined | null): string {
@@ -41,10 +41,10 @@ export function assertStripeLiveSecret(key: string | undefined | null): string {
       "A TEST Stripe secret was supplied. Chania LIVE payments refuse TEST keys and will not create Checkout.",
     );
   }
-  if (!value.startsWith("sk_live_")) {
+  if (!isLiveStripeSecret(value)) {
     throw new StripeModeError(
       "MISSING_LIVE_KEY",
-      "STRIPE_SECRET_KEY must be a Stripe LIVE secret starting with sk_live_.",
+      "STRIPE_SECRET_KEY must be a Stripe LIVE secret starting with sk_live_ or rk_live_.",
     );
   }
   return value;
