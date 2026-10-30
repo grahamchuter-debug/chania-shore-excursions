@@ -5,10 +5,10 @@ import { APTERA_DEPARTURES_2027 } from "../shared/destinations/chania-departures
 const SEO_PAGE = "/shore-excursions/ancient-aptera-excursion/";
 const BOOK_PAGE = "/book/ancient-aptera-chania-old-town/";
 
-/** Spread paid seats over the two 12-seat TEST departures so the matrix never sells out. */
+/** Spread paid seats over TEST departures; paid TEST seats accumulate until declined, so B (now full) is rested. */
 function happyDeparture(info: TestInfo): string {
   const b = browserOf(info);
-  if (b === "chromium") return "TEST-2027-06-02-B";
+  if (b === "chromium") return "TEST-APT-2027-06-23-FLEX";
   if (b === "webkit") return "TEST-2027-10-06-D";
   return isDesktop(info) ? "TEST-2027-06-02-B" : "TEST-2027-10-06-D";
 }
