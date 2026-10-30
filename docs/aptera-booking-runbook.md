@@ -60,7 +60,7 @@ confirming both vehicles and agreeing how parties are split.
 
 | Component | How |
 | --- | --- |
-| Booking on the site | Rebuild with `NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=off` (the default) — the page returns to its enquiry-only form; `/book/` pages show the "register interest" fallback. |
+| Booking on the site | First set `BOOKINGS_ENABLED=false` on the Worker and wait ~45 minutes for open Stripe Checkouts to finish or expire (their return page is `/book/…/received/`). Then rebuild with `NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=off` (the default): the Aptera page returns to its enquiry-only form and the `/book/` pages are not exported. Faster alternative: redeploy the previous Pages deployment from the dashboard. |
 | Bookings Worker | `npx wrangler rollback <version-id>` in `workers/bookings`; or set `BOOKINGS_ENABLED=false` (checkout refuses, webhooks still process). |
 | Ops sync | Set `OPS_SYNC_MODE=off` or `dry_run` and redeploy the Worker. |
 | Stripe | Disable the webhook endpoint in the Stripe dashboard (payments already taken still need handling). |

@@ -107,6 +107,7 @@ if (STAGING) {
   check(bookRoutes.includes("/book/ancient-aptera-chania-old-town/") && bookRoutes.includes("/book/ancient-aptera-chania-old-town/received/"), "staging: booking and received pages exported");
 } else {
   check(allHtml.every((h) => !h.includes("data-booking-module")), "production: no booking UI on any page (booking runtime off)");
+  check(bookRoutes.length === 0, "production: no /book/ pages exported (booking runtime off)");
   check(!/TEST-20\d\d-\d\d-\d\d/.test(js) && allHtml.every((h) => !/TEST-20\d\d-\d\d-\d\d/.test(h)), "production: no TEST departures in pages or client JS");
   check(!/chania-bookings-staging|ALLOW_NON_PRODUCTION/.test(js), "production: client JS has no staging bookings API");
 }

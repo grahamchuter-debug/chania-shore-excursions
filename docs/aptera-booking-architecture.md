@@ -101,6 +101,8 @@ and the return URL.
 
 - `NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME` defaults to `off`. A `test` build requires
   `ALLOW_NON_PRODUCTION_BOOKING_BUILD=1`; a `live` build refuses staging/test/localhost APIs.
+- With the runtime `off`, `npm run build` prunes the exported `/book/` pages
+  (`scripts/prune-booking-routes.mjs`), so production output keeps the live route set exactly.
 - `scripts/safe-deploy.sh` refuses test runtimes. `predeploy-checks.mjs` fails production output
   that contains the booking module, TEST departures or the staging API.
 - `ranking-check.mjs --allow-booking-module` is staging-only; snapshots refuse it.
