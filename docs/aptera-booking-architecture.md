@@ -1,0 +1,118 @@
+# Ancient Aptera & Chania Old Town — direct booking architecture
+
+Status: **staging only**. Nothing in this document is live. Prices are PROPOSED and unapproved,
+no 2027 departure is sellable, and production builds ship with booking switched off.
+
+## Decision
+
+Reuse the World 2.0 booking stack already running for Cadiz, adapted for **scheduled departures
+with shared seat inventory**:
+
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Marketing page | Existing static page `/shore-excursions/ancient-aptera-excursion/` | Ranks today. Protected title, H1, meta, intro, FAQ and FAQPage JSON-LD stay byte-identical; the booking module is added below the fold and only in booking-enabled builds. |
+| Transactional pages | `/book/ancient-aptera-chania-old-town/` and `/received/` | `noindex,nofollow`, excluded from the sitemap, no Product/Offer schema. |
+| Booking API | Cloudflare Worker `workers/bookings` + D1 | Same pattern as Cadiz; per-site Worker so a Chania fault cannot affect other destinations. |
+| Payments | Stripe Checkout (hosted) | PCI scope stays with Stripe; 3DS handled by Stripe. Test mode only until approved. |
+| Ops | Signed snapshots to `wowatour-ops` through the direct-sources contract `wowatour.direct-booking.v1` | No new integration surface in Ops. |
+
+Rejected: an embedded third-party booking widget (no control over seat holds or the 6-seat
+minivan rule, adds third-party JS to a ranking page) and per-site payment links (no inventory).
+
+## Product rules (enforced on the server)
+
+- Departs Souda Cruise Port; about 5 hours; guide subject to supplier confirmation.
+- Up to **6 seats per minivan**. Every guest uses a seat, infants included. Max 6 seats per booking.
+- Children 2–11 and infants under 2 need ages (child seats are arranged from ages).
+- Aptera is closed on Tuesdays (official Ministry of Culture listing); Tuesday departures are refused.
+- Sale closes 48h before the ship's arrival; once a departure is operating, extra bookings are
+  accepted until 12h before.
+- Admission is excluded from the price and the customer must acknowledge it.
+
+## Departure model
+
+`shared/destinations/chania-departures.ts` holds one row per ship call:
+
+```
+proposed → guide_reserved → vehicle_confirmed → publicly sellable (approved flag)
+```
+
+Public payment requires **all** of: vehicle confirmed, price approved (`APTERA_COMMERCIALS`),
+departure approved for sale, and not past the cutoff. Capacity is
+`vehiclesConfirmed × 6`, never `guidesReserved × 6`.
+
+All 16 departures for 2027 are currently `guide_reserved` with **0 vehicles confirmed**, so
+availability returns `not_open / VEHICLE_NOT_CONFIRMED` for every date. TEST departures exist
+only for staging and are ignored unless `PAYMENTS_MODE=test` and
+`STAGING_TEST_DEPARTURES=enabled`.
+
+## Checkout and inventory
+
+1. Browser fetches `GET /api/bookings/availability` (no prices are bundled in the site JS).
+2. `POST /api/bookings/checkout` validates product, departure, sale block, guests, children's
+   ages, acknowledgements and the displayed total, then:
+   - derives an idempotency key from every field; a repeat submission reuses the open session;
+   - retires any previous unpaid checkout for the same browser booking session;
+   - inserts the booking, then takes seats with one atomic D1 statement
+     (`INSERT … SELECT … WHERE capacity - taken >= seats`). If it fails, the booking is
+     retired and the customer sees "Only N seats left";
+   - creates a Stripe Checkout Session (`expires_at` = 31 min). The hold lives for the session
+     plus 10 minutes. Any Stripe error releases the hold.
+3. Webhook (`/api/stripe/webhook`): signature-verified, livemode events refused on a test
+   Worker, events for other Wow A Tour sites ignored by `metadata.destination`, every event id
+   processed once.
+   - `checkout.session.completed` → hold converted to paid → booking `requested`
+     (paid, awaiting supplier). One payment always maps to one booking.
+   - Paid but no seat (hold lost, past cutoff, departure withdrawn) → `action_required`,
+     critical ops alert, refund path via the operator decline action. Never silently dropped.
+   - `checkout.session.expired` / `async_payment_failed` → hold released, booking cancelled.
+   - `charge.refunded` → seats released on full refund; refund failure → alert.
+4. Cron every 5 min: sweep abandoned holds, check minimum numbers at the 48h cutoff
+   (below minimum → `action_required` + alert, no automatic refund), retry the email outbox,
+   push Ops snapshots.
+
+The receipt page polls the session endpoint and always says **"Payment received · Not yet
+confirmed"** until the operator records a supplier confirmation.
+
+## Lifecycle
+
+| Brief | Stored status |
+| --- | --- |
+| payment_pending | `payment_pending` |
+| requested / supplier confirmation pending | `requested` (paid, awaiting supplier) |
+| confirmed | `confirmed` (requires supplier reference in live mode) |
+| supplier declined | `supplier_declined` + `refunded` |
+| cancelled | `cancelled` |
+| action required | `action_required` (sent to Ops as `requested` with an ACTION REQUIRED note) |
+
+## Email
+
+Outbox table with retries. Outside live mode every recipient not on `EMAIL_RECIPIENT_ALLOWLIST`
+is redirected to `EMAIL_TEST_REDIRECT` (Wow A Tour address) and `EMAIL_DELIVERY=sink` records
+the message without sending. No supplier email is automated.
+
+## Analytics
+
+`book_tour_clicked`, `check_availability_clicked`, `checkout_started`, `payment_succeeded`,
+`booking_confirmed` — no PII. UTM and click ids are sanitised and carried into Stripe metadata
+and the return URL.
+
+## Build and deploy guards
+
+- `NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME` defaults to `off`. A `test` build requires
+  `ALLOW_NON_PRODUCTION_BOOKING_BUILD=1`; a `live` build refuses staging/test/localhost APIs.
+- `scripts/safe-deploy.sh` refuses test runtimes. `predeploy-checks.mjs` fails production output
+  that contains the booking module, TEST departures or the staging API.
+- `ranking-check.mjs --allow-booking-module` is staging-only; snapshots refuse it.
+- `scripts/staging-deploy.sh` deploys only to the `aptera-booking-staging` Pages preview branch
+  (served with `X-Robots-Tag: noindex`).
+- `workers/bookings/src/live-gate.ts`: `LIVE_PAYMENTS_CODE_ENABLED = false`.
+
+## Configuration not in this repository
+
+Supplier identity, supplier costs and the economics model live in `wowatour-ops` (private) and
+`config/private/` (gitignored). Secrets are Worker secrets only.
+
+## Going live (requires owner approval)
+
+See `docs/aptera-booking-runbook.md`.

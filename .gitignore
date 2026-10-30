@@ -46,3 +46,8 @@ next-env.d.ts
 
 # Private commercial data (supplier costs) — never commit
 config/private/
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/

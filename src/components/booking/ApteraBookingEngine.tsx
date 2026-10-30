@@ -316,7 +316,7 @@ export function ApteraBookingEngine() {
         <label className="flex gap-3 text-sm text-gray-800">
           <input type="checkbox" className="mt-1 h-5 w-5" checked={ackMinimum} onChange={(e) => setAckMinimum(e.target.checked)} data-testid="ack-minimum" />
           <span>
-            I understand the departure needs at least {departure?.minimumPaidSeats ?? load.data.minimumPaidSeats} paying guests and our local partner&apos;s confirmation of vehicle and guide. If it can&apos;t be confirmed, I get a full refund.
+            {`I understand the departure needs at least ${departure?.minimumPaidSeats ?? load.data.minimumPaidSeats} paying guests and our local partner's confirmation of vehicle and guide. If it can't be confirmed, I get a full refund.`}
           </span>
         </label>
         <label className="flex gap-3 text-sm text-gray-800">

@@ -40,7 +40,7 @@
     "ORIGINATING_SITE": "chaniashoreexcursions.com",
     "ORIGINATING_PORT": "Chania (Souda)",
     "OPERATOR_PORTAL_BASE_URL": "https://chania-bookings-staging.dark-violet-8d91.workers.dev",
-    "OPS_SYNC_MODE": "dry_run",
+    "OPS_SYNC_MODE": "live",
     "OPS_SYNC_SOURCE": "chania"
   },
   // Paid TEST bookings may be pushed to wowatour-ops STAGING only.

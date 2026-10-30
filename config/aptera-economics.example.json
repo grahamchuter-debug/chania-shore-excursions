@@ -1,0 +1,29 @@
+{
+  "_readme": "Copy to config/private/aptera-economics.json (gitignored) and fill in the supplier net. Never commit real supplier costs — this repository is public.",
+  "currency": "EUR",
+  "supplierNetPerDeparture": null,
+  "seatsPerVehicle": 6,
+  "candidateAdultPrices": [129, 139, 149],
+  "proposedChildPrice": 119,
+  "proposedInfantPrice": 49,
+  "averagePartySize": 2,
+  "paxScenarios": [3, 4, 5, 6],
+  "targetMarkupOnCost": 0.3,
+  "stripe": {
+    "_source": "https://stripe.com/gb/pricing (UK account). Re-check before launch.",
+    "scenarios": [
+      { "name": "Stripe UK domestic card", "percent": 0.015, "fixedPerBooking": 0.23 },
+      { "name": "Stripe international card", "percent": 0.025, "fixedPerBooking": 0.23 },
+      { "name": "Stripe premium intl card + 2% FX", "percent": 0.0515, "fixedPerBooking": 0.23 }
+    ]
+  },
+  "otaCommissions": {
+    "_source": "Operator-reported ranges, e.g. https://www.sambahq.com/ota-supplier-guide/ota-commission-rates and https://www.getyourguide.com/c/supplier-terms-and-conditions/",
+    "rates": [0.2, 0.25, 0.3]
+  },
+  "admission": {
+    "_source": "http://odysseus.culture.gr/h/3/eh355.jsp?obj_id=15825 (2026 listing: full €10, reduced €5, closed Tuesdays). Re-verify for 2027.",
+    "adultFull": 10,
+    "includedInPrice": false
+  }
+}
