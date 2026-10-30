@@ -134,11 +134,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
   const childBand = bandRange(data?.ageBands, "child");
   const infantBand = bandRange(data?.ageBands, "infant");
   const childAges = agesBetween(childBand.min, childBand.max ?? childBand.min);
-  const admissionAck = data?.inclusions
-    ? data.inclusions.admissionAcknowledgement
-    : productId === "ancient-aptera-chania-old-town"
-      ? "I understand Ancient Aptera admission is not included and is paid at the site."
-      : null;
+  const admissionAck = data?.inclusions?.admissionAcknowledgement ?? null;
   const needsAdmissionAck = admissionAck != null;
   const problems = guestProblems(guests, ages, limit, adultBand.min);
 

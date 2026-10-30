@@ -222,10 +222,14 @@ export async function notifyAllocationChanges(env: VehicleEnv): Promise<number> 
           ? `no paid seats remain (was ${label(from)})`
           : `paid seats now ${row.paid_seats}: allocation ${from ? `changed from ${label(from)} to` : "is"} ${label(to)}`;
       const sprinterMissing = to === "sprinter10" && departure != null && !sprinterConfirmed(departure);
+      const flexibleDownsize =
+        from === "sprinter10" && to === "minivan6" && departure?.supplier.vehicleConfirmation?.flexible === true
+          ? " The supplier confirmed this vehicle can be resized: ask them to switch to the 6-seat minivan if that still suits the booking."
+          : "";
       await raiseOpsAlert(env, {
         kind: "vehicle_allocation_changed",
         severity: sprinterMissing ? "critical" : to == null ? "info" : "warning",
-        message: `${departure?.date ?? row.departure_id} (${departure?.shipName ?? "unknown ship"}): ${what}. Update the supplier booking yourself; nothing was sent to the supplier.${sprinterMissing ? " The 10-seat Sprinter is NOT confirmed for this date." : ""}`,
+        message: `${departure?.date ?? row.departure_id} (${departure?.shipName ?? "unknown ship"}): ${what}. Update the supplier booking yourself; nothing was sent to the supplier.${sprinterMissing ? " The 10-seat Sprinter is NOT confirmed for this date." : ""}${flexibleDownsize}`,
         dedupeKey: `vehicle_allocation:${row.departure_id}:${from ?? "none"}->${to ?? "none"}:${row.updated_at}`,
         departureId: row.departure_id,
         detail: { from, to, paidSeats: row.paid_seats, occupiedSeats: row.occupied_seats },
@@ -319,10 +323,23 @@ export function vehicleFormFieldsHtml(style = ""): string {
 }
 
 export function vehicleStatusRows(departure: DepartureConfig): Array<[string, string]> {
+  const confirmation = departure.supplier.vehicleConfirmation;
   return [
     [VEHICLE_LABELS.minivan6, departure.supplier.vehicles.minivan6],
     [VEHICLE_LABELS.sprinter10, departure.supplier.vehicles.sprinter10],
     [VEHICLE_LABELS.sprinter19, "manual only (admin, with customer consent)"],
-    ["Guide", `${departure.supplier.guide}${departure.supplier.guideReservationVerified ? "" : " (date match unverified)"}`],
+    ...(confirmation
+      ? ([
+          [
+            "Vehicle confirmation",
+            `SUPPLIER CONFIRMED${confirmation.flexible ? " — one vehicle, resizable minivan ↔ Sprinter" : ""} (${confirmation.source})`,
+          ],
+          [
+            "Written reference",
+            confirmation.writtenReference ?? `PENDING${confirmation.writtenCopyFiled ? "" : " — file a written copy of the confirmation"}`,
+          ],
+        ] as Array<[string, string]>)
+      : []),
+    ["Guide", `${departure.supplier.guide}${departure.supplier.guideReservationVerified ? "" : " (date coverage unverified)"}`],
   ];
 }

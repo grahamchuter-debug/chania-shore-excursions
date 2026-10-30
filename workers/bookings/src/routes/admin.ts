@@ -381,6 +381,29 @@ function money(cents: number | null): string {
   return cents == null ? "not set" : `€${(cents / 100).toFixed(2)}`;
 }
 
+/** Supplier readiness for a departure: vehicle and guide are tracked separately on purpose. */
+function operationalStatus(departure: DepartureConfig): string {
+  const s = departure.supplier;
+  const vehicle = s.vehicleConfirmation
+    ? `vehicle SUPPLIER CONFIRMED${s.vehicleConfirmation.flexible ? " (flexible)" : ""}, written ref ${s.vehicleConfirmation.writtenReference ?? "pending"}`
+    : departureCapacity(departure) > 0
+      ? "vehicle confirmed"
+      : "vehicle NOT confirmed";
+  const guide =
+    s.guide === "not_required"
+      ? "no guide needed below the threshold"
+      : s.guide === "confirmed" && s.guideReservationVerified
+        ? "guide confirmed"
+        : `guide PENDING (${s.guide}${s.guideReservationVerified ? "" : ", date coverage unverified"})`;
+  return `${vehicle} · ${guide}`;
+}
+
+function scheduleNote(departure: DepartureConfig): string | null {
+  const c = departure.scheduleCrossCheck;
+  if (c.status === "mismatch") return `MISMATCH: site file ${c.siteArrival}–${c.siteDeparture}; planned ${departure.portArrival}–${departure.portDeparture}. ${c.note}`;
+  return c.note ?? null;
+}
+
 function vehicleName(vehicle: string | null | undefined): string {
   return vehicle && vehicle in VEHICLE_LABELS ? VEHICLE_LABELS[vehicle as VehicleKey] : "none";
 }
@@ -397,7 +420,9 @@ async function departurePanel(env: Env, departure: DepartureConfig, booking?: Bo
     ["Departure", `${departure.id} · ${departure.date} · ${departure.shipName}`],
     ["Tour", found?.tour.product.name ?? "unknown"],
     ["Seat cap online", `${departureCapacity(departure)} (vehicle confirmation); ${found ? await sellableSeatCap(env, found.tour, departure) : "?"} after the shared pool`],
-    ["Supplier pool", pool ? `${pool.key}: minivans ${pool.minivan6}, Sprinters ${pool.sprinter10}, licensed guides ${pool.licensedGuides}, English guides ${pool.englishGuides}${pool.verified ? "" : " (nothing confirmed)"}` : "—"],
+    ["Supplier pool", pool ? `${pool.key}: minivans ${pool.minivan6}, Sprinters ${pool.sprinter10}${pool.maxVehicles != null ? ` (${pool.maxVehicles} vehicle in total)` : ""}, licensed guides ${pool.licensedGuides}, English guides ${pool.englishGuides}${pool.verified ? "" : " (nothing confirmed)"}` : "—"],
+    ["Operational status", operationalStatus(departure)],
+    ["Schedule cross-check", scheduleNote(departure) ?? "matches the site schedule file"],
     ["Seats taken (paid + holds)", `${allocation?.occupied_seats ?? 0} → ${vehicleName(allocation?.vehicle)}`],
     ["Paid seats", `${summary.paidSeats} → ${vehicleName(allocation?.paid_vehicle)}`],
     ...vehicleStatusRows(departure),
@@ -435,11 +460,11 @@ async function departuresPage(env: Env, actor: string): Promise<Response> {
       const buffer = scheduled.commercials.tourDurationMinutes != null ? returnBufferMinutes(d, scheduled.commercials.tourDurationMinutes) : null;
       rows.push(`<tr>
       <td class="mono">${escapeHtml(d.id)}${d.planStatus === "reserve" ? "<br><span class=\"small\">reserve</span>" : ""}</td>
-      <td>${escapeHtml(d.date)}<br><span class="small">${escapeHtml(d.shipName)} ${escapeHtml(d.portArrival)}–${escapeHtml(d.portDeparture)}</span></td>
+      <td>${escapeHtml(d.date)}<br><span class="small">${escapeHtml(d.shipName)} ${escapeHtml(d.portArrival)}–${escapeHtml(d.portDeparture)}</span>${scheduleNote(d) ? `<br><span class="small">${d.scheduleCrossCheck.status === "mismatch" ? "⚠ " : ""}${escapeHtml(scheduleNote(d)!)}</span>` : ""}</td>
       <td>${await sellableSeatCap(env, scheduled.tour, d)}<br><span class="small">${escapeHtml(pool.key)}</span></td>
       <td>${allocation?.occupied_seats ?? 0} / ${summary.paidSeats}</td>
       <td>${escapeHtml(vehicleName(allocation?.paid_vehicle ?? allocation?.vehicle))}</td>
-      <td>${escapeHtml(d.supplier.vehicles.minivan6)} / ${escapeHtml(d.supplier.vehicles.sprinter10)} / manual<br><span class="small">${escapeHtml(d.supplier.guide)}${d.supplier.guideReservationVerified ? "" : " (unverified)"}</span></td>
+      <td>${escapeHtml(d.supplier.vehicles.minivan6)} / ${escapeHtml(d.supplier.vehicles.sprinter10)} / manual<br><span class="small" data-operational-status>${escapeHtml(operationalStatus(d))}</span></td>
       <td>${escapeHtml(block?.code ?? "on sale")}${d.opening ? `<br><span class="small">${escapeHtml(d.opening.status)}</span>` : ""}${buffer != null ? `<br><span class="small">return buffer ${buffer} min</span>` : ""}</td>
       <td class="small">${exposures.map((e) => `${escapeHtml(e.channel)}: ${e.exposed ? "exposed" : `blocked — ${escapeHtml(e.reasons.join("; "))}`}`).join("<br>")}</td>
       <td>${escapeHtml(costs ? money(projection.supplierCostCents) : "not set")}</td>

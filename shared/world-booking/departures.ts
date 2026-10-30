@@ -39,6 +39,21 @@ export type VehicleAvailability = {
   sprinter19: "manual_only";
 };
 
+/**
+ * Who confirmed the vehicle availability for a date, and how. `flexible` = the supplier confirmed one
+ * vehicle that can be changed up or down in size (6-seat minivan / 10-seat Sprinter) to fit bookings.
+ */
+export type VehicleConfirmationRecord = {
+  status: "supplier_confirmed";
+  sizes: readonly ("minivan6" | "sprinter10")[];
+  flexible: boolean;
+  source: string;
+  confirmedOn: string;
+  /** The supplier's written reference for the confirmation; null until a written copy is filed. */
+  writtenReference: string | null;
+  writtenCopyFiled: boolean;
+};
+
 /** "not_required" = driver-led product (no licensed guiding is promised). */
 export type GuideStatus = "unconfirmed" | "reserved" | "confirmed" | "not_required";
 
@@ -67,8 +82,10 @@ export type DepartureConfig = {
   timesSource: string;
   scheduleCrossCheck: ScheduleCrossCheck;
   supplier: {
-    /** Per-date vehicle availability by size, as stated by the supplier in writing. */
+    /** Per-date vehicle availability by size, as stated by the supplier. */
     vehicles: VehicleAvailability;
+    /** Provenance of a supplier vehicle confirmation (absent while nothing is confirmed). */
+    vehicleConfirmation?: VehicleConfirmationRecord;
     /** Guide for this date: reserved (supplier says so) -> confirmed (matched to this date in writing). */
     guide: GuideStatus;
     /** Guides the supplier says are reserved for this date; null = not stated. */

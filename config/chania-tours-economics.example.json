@@ -27,10 +27,10 @@
     "ancient-aptera-chania-old-town": {
       "code": "T1",
       "name": "Ancient Aptera & Chania Old Town",
-      "retail": { "adult": 154, "child": 154, "infant": 154 },
+      "retail": { "adult": 169, "child": 169, "infant": 169 },
       "guide": { "kind": "licensed", "cost": null, "fromSeats": 1 },
       "perGuest": { "admissionAdult": null, "admissionChild": 0, "admissionInfant": 0, "tastingAdult": 0, "tastingChild": 0, "tastingInfant": 0 },
-      "stagingModel": "customer_payable"
+      "stagingModel": "included"
     },
     "agia-triada-prophet-elias-old-town": {
       "code": "T2",

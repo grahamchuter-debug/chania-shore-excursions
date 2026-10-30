@@ -2,8 +2,8 @@ import { chaniaBookingCore } from "./chania";
 import type { AgeBand, BookableProductConfig } from "../world-booking/types";
 import { MAX_AUTO_SELL_SEATS, type DepartureCommercials } from "../world-booking/departures";
 
-/** PROPOSED seat price (EUR), awaiting final approval for production. */
-export const APTERA_SEAT_PRICE_EUR = 154;
+/** PROPOSED seat price (EUR) including adult Ancient Aptera admission; awaiting final approval. */
+export const APTERA_SEAT_PRICE_EUR = 169;
 
 /**
  * Operational routing: the Wow A Tour mailbox, same model as Cadiz/Corfu.
@@ -18,8 +18,8 @@ const OPERATIONS = {
 
 /**
  * One price per occupied seat: adults, children and infants all take a seat and all pay the same
- * PROPOSED seat price. Bands are kept so children's ages reach the supplier for free child seats.
- * Ages are inclusive.
+ * PROPOSED seat price (no child/infant policy is approved). Bands are kept so children's ages reach
+ * the supplier for free child seats and for free child admission. Ages are inclusive.
  */
 export const APTERA_AGE_BANDS: readonly AgeBand[] = [
   { id: "adult", label: "Adults (12+)", minAge: 12, maxAge: null, pricingStatus: "priced" },
@@ -87,12 +87,12 @@ export const CHANIA_BOOKING_PRODUCTS: readonly BookableProductConfig[] = [
     paymentSettlement: "charge_refund",
     schedulePortSlug: "chania",
     pendingCommercialRules: [
-      "The €154 seat price is PROPOSED and unapproved; public payment stays off until approved.",
+      "The €169 seat price (adult Ancient Aptera admission included) is PROPOSED and unapproved; public payment stays off until approved.",
       "Every guest including infants takes a seat and pays the seat price. Small group, maximum 10 passengers.",
       "Departures need 4 paying passengers and supplier vehicle + guide confirmation before they are guaranteed.",
       "7–10 seats need the 10-seat vehicle confirmed for the date; otherwise sales stop at 6.",
       "Cancellation terms (free ≥48h, 100% <48h, cruise-cancellation exception) are pending supplier reconfirmation and owner approval.",
-      "Ancient Aptera admission is not included; guests pay at the site.",
+      "Ancient Aptera admission is included in the price (children and young people enter free under Ministry of Culture rules).",
     ],
     supplierReferenceNotes: [
       "Supplier: local ground partner in Chania (named in the wowatour-ops supplier record). Wow A Tour forwards requests manually — no automated supplier email.",
@@ -200,7 +200,7 @@ export const APTERA_COMMERCIALS: DepartureCommercials = {
     approved: false,
     approvedBy: null,
     approvedAt: null,
-    note: "PROPOSED €154 per occupied seat (adults, children and infants alike). Not approved for sale.",
+    note: "PROPOSED €169 per occupied seat (adults, children and infants alike), adult Ancient Aptera admission included. Not approved for sale.",
   },
   minimumPaidSeats: 4,
   // PROPOSED (owner approval item): run/cancel decision 72h before arrival, early warning at 7 days and 72h.
@@ -266,9 +266,9 @@ export type TourInclusions = {
 
 export const CHANIA_TOUR_INCLUSIONS: Readonly<Record<string, TourInclusions>> = {
   [APTERA_PRODUCT_ID]: {
-    paidOnSite: true,
-    checkoutAcknowledgement: "I understand Ancient Aptera admission is not included and is paid at the site.",
-    summary: "Ancient Aptera admission is not included and is paid at the site.",
+    paidOnSite: false,
+    checkoutAcknowledgement: null,
+    summary: "Ancient Aptera admission is included in the price. Under-18s enter free under Ministry of Culture rules.",
   },
   [AGIA_TRIADA_PRODUCT_ID]: {
     paidOnSite: false,
@@ -321,15 +321,18 @@ export const APTERA_CANCELLATION_TERMS = {
 } as const;
 
 /**
- * Ancient Aptera admission (official, Hellenic Ministry of Culture, checked 2026-10-30).
- * 2027 prices and hours are not published yet — re-verify before launch.
+ * Ancient Aptera admission (official, Hellenic Ministry of Culture, checked 2026-10-30). Included in
+ * the seat price: we pay it for adults; under-18s (and EU citizens under 25) enter free, so child and
+ * infant seats carry no admission. 2027 prices and hours are not published yet — re-verify before launch.
  */
 export const APTERA_ADMISSION = {
-  includedInPrice: false,
-  payOnSite: true,
+  includedInPrice: true,
+  payOnSite: false,
   fullEur: 10,
   reducedEur: 5,
+  freeCategories: "Under 18 (all visitors) and EU citizens under 25, among others",
   source: "http://odysseus.culture.gr/h/3/eh355.jsp?obj_id=15825",
+  freeCategoriesSource: "https://www.culture.gov.gr/en/service/SitePages/view.aspx?iID=2695",
   checkedOn: "2026-10-30",
   status: "to_verify_for_2027",
 } as const;

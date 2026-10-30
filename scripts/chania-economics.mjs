@@ -154,17 +154,24 @@ export function report(cfg) {
   lines.push("- Markup on cost = profit ÷ supplier cost. Gross margin = profit ÷ gross customer price. They are different numbers; neither includes VAT/TOMS (accountant to confirm).", "");
 
   for (const [id, tour] of Object.entries(cfg.tours)) {
-    const models = id === "ancient-aptera-chania-old-town" ? [false, true] : [tour.stagingModel !== "customer_payable"];
+    const models = [tour.stagingModel !== "customer_payable"];
     lines.push(`## ${tour.code} ${tour.name}`, "");
     lines.push(`Retail (staging, PROPOSED): adult €${tour.retail.adult}, child €${tour.retail.child}, infant €${tour.retail.infant}. Guide: ${tour.guide.kind} €${tour.guide.cost} from ${tour.guide.fromSeats} seat(s).`);
     lines.push(`Per-guest costs: ${tour.perGuest._source}`, "");
+    if (tour.retail.infant === tour.retail.adult && tour.perGuest.admissionInfant === 0) {
+      lines.push(
+        `Every occupied seat pays €${tour.retail.adult}. Children (and infants) cost no admission (€${tour.perGuest.admissionChild}/€${tour.perGuest.admissionInfant}), but infants still take and pay for a seat, so they count towards the 10-seat cap and the vehicle size.`,
+        "",
+      );
+    }
     for (const admissionIncluded of models) {
-      const label = admissionIncluded ? "admissions/tastings INCLUDED in the price" : "admission CUSTOMER-PAYABLE on site (current staging model)";
+      const label = admissionIncluded ? "admissions/tastings INCLUDED in the price" : "admission CUSTOMER-PAYABLE on site";
       for (const c of CHANNELS) {
         const rows = [];
         for (let n = 4; n <= 10; n++) rows.push(departureRow(cfg, tour, c, adultsOnly(n), { admissionIncluded }));
-        if (id === "falassarna-honey-olive-oil-wine" || (id === "ancient-aptera-chania-old-town" && admissionIncluded)) {
+        if (id === "falassarna-honey-olive-oil-wine" || id === "ancient-aptera-chania-old-town") {
           for (const n of [4, 6, 10]) rows.push(departureRow(cfg, tour, c, family(n), { admissionIncluded }));
+          if (id === "ancient-aptera-chania-old-town") rows.push(departureRow(cfg, tour, c, { adults: 2, children: 1, infants: 1 }, { admissionIncluded }));
         }
         all.push(...rows.map((r) => ({ ...r, model: admissionIncluded ? "included" : "customer_payable" })));
         lines.push(`### ${tour.code} · ${c} (${cfg.channels[c].status}) · ${label}`, "", table(rows), "");

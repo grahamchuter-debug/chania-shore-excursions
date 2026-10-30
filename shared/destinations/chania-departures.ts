@@ -1,14 +1,21 @@
-import type { DepartureConfig, GuideStatus, ScheduleCrossCheck, VehicleAvailability } from "../world-booking/departures";
+import type {
+  DepartureConfig,
+  GuideStatus,
+  ScheduleCrossCheck,
+  VehicleAvailability,
+  VehicleConfirmationRecord,
+} from "../world-booking/departures";
 
 /**
  * Chania 2027 departures for the three scheduled tours.
  *
- * Ancient Aptera: the 16 "Tier 1" dates from the 2026 Chania 2027 analysis, believed to be the list
- * sent to the local ground partner. The lean plan keeps 12 as core and 4 as reserves (never shown or
- * sold until promoted). Agia Triada and Falassarna dates come from the 2027 three-tour analysis
- * (one tour per date in the base plan). No written record of a dated supplier reply was found, so every
- * guide reservation is unverified and nothing here is sellable: no vehicle size is confirmed for any
- * date, no guide is confirmed and no departure is approved for sale.
+ * Ancient Aptera: the 16 "Tier 1" dates from the 2026 Chania 2027 analysis. The owner relayed the local
+ * partner's confirmation (2026-10-30) of a 10-seat vehicle on exactly these 16 dates, changeable down to
+ * the 6-seat minivan as bookings require, so all 16 are listed. The written copy and the partner's
+ * reference are still to be filed. Guides stay "reserved" with the date coverage unverified, so no
+ * Aptera departure is operationally confirmed or sellable yet.
+ * Agia Triada and Falassarna dates come from the 2027 three-tour analysis (one tour per date in the
+ * base plan); no vehicle size or guide is confirmed for them and none is approved for sale.
  *
  * Port times are cross-checked against src/data/imported-schedules/chania.json without rewriting it.
  */
@@ -46,12 +53,15 @@ type Row = {
   opening?: DepartureConfig["opening"];
 };
 
-function departure(
-  prefix: string,
-  row: Row,
-  supplier: { guide: GuideStatus; guidesReserved: number | null; notes: readonly string[] },
-  timesSource: string,
-): DepartureConfig {
+type SupplierInput = {
+  guide: GuideStatus;
+  guidesReserved: number | null;
+  notes: readonly string[];
+  vehicles?: VehicleAvailability;
+  vehicleConfirmation?: VehicleConfirmationRecord;
+};
+
+function departure(prefix: string, row: Row, supplier: SupplierInput, timesSource: string): DepartureConfig {
   return {
     id: `${prefix}-${row.date}`,
     date: row.date,
@@ -63,18 +73,37 @@ function departure(
     timesSource,
     scheduleCrossCheck: row.scheduleCrossCheck ?? MATCH,
     supplier: {
-      vehicles: NO_VEHICLE_CONFIRMED,
+      vehicles: supplier.vehicles ?? NO_VEHICLE_CONFIRMED,
+      ...(supplier.vehicleConfirmation ? { vehicleConfirmation: supplier.vehicleConfirmation } : {}),
       guide: supplier.guide,
       guidesReserved: supplier.guidesReserved,
       guideReservationVerified: false,
-      supplierReference: null,
-      notes: [...supplier.notes, "No vehicle size confirmed for this date. Do not assume the 10-seat Sprinter or a second vehicle."],
+      supplierReference: supplier.vehicleConfirmation?.writtenReference ?? null,
+      notes: supplier.vehicleConfirmation
+        ? supplier.notes
+        : [...supplier.notes, "No vehicle size confirmed for this date. Do not assume the 10-seat Sprinter or a second vehicle."],
     },
     sellable: { approved: false, approvedBy: null, approvedAt: null },
     planStatus: row.planStatus ?? "core",
     ...(row.opening ? { opening: row.opening } : {}),
   };
 }
+
+/** Owner-relayed supplier confirmation of the flexible 10-seat vehicle for the 16 Aptera dates. */
+export const APTERA_VEHICLE_CONFIRMATION: VehicleConfirmationRecord = {
+  status: "supplier_confirmed",
+  sizes: ["sprinter10", "minivan6"],
+  flexible: true,
+  source: "owner-relayed supplier confirmation 2026-10-30",
+  confirmedOn: "2026-10-30",
+  writtenReference: null,
+  writtenCopyFiled: false,
+};
+
+const APTERA_CONFIRMED_VEHICLES: VehicleAvailability = { minivan6: "confirmed", sprinter10: "confirmed", sprinter19: "manual_only" };
+
+const VEHICLE_NOTE =
+  "Supplier confirmed (relayed by the owner, 2026-10-30) a 10-seat vehicle for this date, changeable up or down in size to fit bookings: 1–6 seats on the 6-seat minivan, 7–10 on the 10-seat Sprinter. One vehicle only. Written copy and supplier reference to be filed.";
 
 function tier1(
   date: string,
@@ -84,21 +113,28 @@ function tier1(
   portArrival: string,
   portDeparture: string,
   scheduleCrossCheck: ScheduleCrossCheck = MATCH,
-  planStatus: "core" | "reserve" = "core",
 ): DepartureConfig {
   return departure(
     "APT",
-    { date, shipName, shipSlug, cruiseLine, portArrival, portDeparture, scheduleCrossCheck, planStatus, opening: APTERA_OPENING },
-    { guide: "reserved", guidesReserved: 2, notes: [GUIDE_NOTE] },
-    "Tier 1 supplier list (Chania 2027 analysis, cruisetimetables.com scrape 2026-08-09)",
+    { date, shipName, shipSlug, cruiseLine, portArrival, portDeparture, scheduleCrossCheck, planStatus: "core", opening: APTERA_OPENING },
+    {
+      guide: "reserved",
+      guidesReserved: 2,
+      notes: [VEHICLE_NOTE, GUIDE_NOTE],
+      vehicles: APTERA_CONFIRMED_VEHICLES,
+      vehicleConfirmation: APTERA_VEHICLE_CONFIRMATION,
+    },
+    "Tier 1 supplier list (Chania 2027 analysis, cruisetimetables.com scrape 2026-08-09); re-checked against the raw source and the owner's confirmed list 2026-10-30",
   );
 }
 
-const EXPLORER_SPELLING: ScheduleCrossCheck = { status: "match", note: "Schedule file spells the ship 'Explorer Of The Seas'." };
+const EXPLORER_SPELLING: ScheduleCrossCheck = {
+  status: "match",
+  note: "Times match; the site schedule file and the raw source spell the ship 'Explorer Of The Seas'.",
+};
 
 export const APTERA_DEPARTURES_2027: readonly DepartureConfig[] = [
-  // Reserve: early-season 9h call, single ship; promote only if May demand appears.
-  tier1("2027-05-06", "Celebrity Ascent", "celebrity-ascent", "Celebrity Cruises", "09:00", "18:00", MATCH, "reserve"),
+  tier1("2027-05-06", "Celebrity Ascent", "celebrity-ascent", "Celebrity Cruises", "09:00", "18:00"),
   tier1("2027-05-12", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00"),
   tier1("2027-05-19", "Enchanted Princess", "enchanted-princess", "Princess Cruises", "07:00", "17:00"),
   tier1("2027-06-02", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00"),
@@ -108,23 +144,20 @@ export const APTERA_DEPARTURES_2027: readonly DepartureConfig[] = [
     status: "mismatch",
     siteArrival: "07:00",
     siteDeparture: "18:00",
-    note: "Known schedule defect: the site file carries 07:00–18:00; every Sun Princess itinerary in the raw cruisetimetables.com pages (2027-07/08 offsets) and the Tier 1 list say 08:00–18:00. Re-verify with Princess before launch.",
+    note: "Known schedule defect: the site file carries 07:00–18:00; the raw cruisetimetables.com page (2027-07 offset 000), the Tier 1 list and the owner's supplier-confirmed list all say 08:00–18:00. Planned on 08:00; the published file is not changed. Re-verify with Princess before launch.",
   }),
   tier1("2027-07-23", "Scarlet Lady", "scarlet-lady", "Virgin Voyages", "09:00", "18:00"),
   tier1("2027-08-05", "Sun Princess", "sun-princess", "Princess Cruises", "07:00", "17:00"),
-  // Reserve: shortest call in the list (9h, 16:00 sailing) in peak heat.
   tier1("2027-08-30", "Enchanted Princess", "enchanted-princess", "Princess Cruises", "07:00", "16:00", {
     status: "match",
-    note: "Shortest call in the list (9h). Confirm the tour start leaves a return buffer.",
-  }, "reserve"),
+    note: "Shortest call in the list (9h). Start 07:45, end about 12:45: 120 min to spare on the standard rule (all-aboard 15:30 + 45 min) and 75 min on the conservative rule (back 2h before sailing). No early meet needed.",
+  }),
   tier1("2027-09-03", "Explorer of the Seas", "explorer-of-the-seas", "Royal Caribbean Cruises", "08:00", "17:00", EXPLORER_SPELLING),
   tier1("2027-09-15", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00"),
-  // Reserve: September already has two core dates.
-  tier1("2027-09-23", "Celebrity Xcel", "celebrity-xcel", "Celebrity Cruises", "08:00", "17:00", MATCH, "reserve"),
+  tier1("2027-09-23", "Celebrity Xcel", "celebrity-xcel", "Celebrity Cruises", "08:00", "17:00"),
   tier1("2027-10-06", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00"),
   tier1("2027-10-15", "Sky Princess", "sky-princess", "Princess Cruises", "08:00", "17:00"),
-  // Reserve: October already has two core dates; late-season demand unproven.
-  tier1("2027-10-21", "Explorer of the Seas", "explorer-of-the-seas", "Royal Caribbean Cruises", "08:00", "17:00", EXPLORER_SPELLING, "reserve"),
+  tier1("2027-10-21", "Explorer of the Seas", "explorer-of-the-seas", "Royal Caribbean Cruises", "08:00", "17:00", EXPLORER_SPELLING),
 ];
 
 const THREE_TOUR_SOURCE = "Chania 2027 three-tour analysis (cruisetimetables.com raw pages, 2026-10)";
@@ -239,6 +272,15 @@ const SPRINTER_GUARANTEED: Partial<VehicleAvailability> = { minivan6: "confirmed
 /** Shared supplier pools used by the cross-tour contention TEST rows (see chania-resources.ts). */
 export const TEST_POOL_ONE_GUIDE = "TEST-POOL-2027-06-16-ONE-GUIDE";
 export const TEST_POOL_ONE_VEHICLE = "TEST-POOL-2027-06-17-ONE-VEHICLE";
+/** One flexible vehicle (minivan or Sprinter) + one licensed guide: mirrors a confirmed Aptera date. */
+export const TEST_POOL_APTERA_FLEX = "TEST-POOL-2027-06-23-APT-FLEX";
+
+function withFlexibleVehicle(d: DepartureConfig): DepartureConfig {
+  return {
+    ...d,
+    supplier: { ...d.supplier, vehicleConfirmation: { ...APTERA_VEHICLE_CONFIRMATION, source: "TEST ONLY (mirrors the 16 confirmed Aptera dates)" } },
+  };
+}
 
 /**
  * Stripe TEST mode only. The Worker ignores these unless PAYMENTS_MODE=test and
@@ -255,6 +297,12 @@ export const APTERA_TEST_DEPARTURES: readonly DepartureConfig[] = [
   testDeparture("TEST-2026-10-31-CUTOFF", "2026-10-31", "Cutoff Check", MINIVAN_ONLY),
   testDeparture("TEST-APT-2027-06-16-POOL", "2027-06-16", "Shared Guide Pool", SPRINTER_CONFIRMED, "08:00", "18:00", { resourcePool: TEST_POOL_ONE_GUIDE }),
   testDeparture("TEST-APT-2027-06-17-POOL", "2027-06-17", "Shared Vehicle Pool", MINIVAN_ONLY, "08:00", "18:00", { resourcePool: TEST_POOL_ONE_VEHICLE }),
+  // Configured like the 16 confirmed Aptera dates (flexible vehicle), with the shortest call's times.
+  withFlexibleVehicle(
+    testDeparture("TEST-APT-2027-06-23-FLEX", "2027-06-23", "Flexible Vehicle", SPRINTER_CONFIRMED, "07:00", "16:00", {
+      resourcePool: TEST_POOL_APTERA_FLEX,
+    }),
+  ),
 ];
 
 export const AGIA_TRIADA_TEST_DEPARTURES: readonly DepartureConfig[] = [
@@ -263,6 +311,9 @@ export const AGIA_TRIADA_TEST_DEPARTURES: readonly DepartureConfig[] = [
     opening: { status: "to_verify", note: "TEST: holiday opening to verify." },
   }),
   testDeparture("TEST-AGT-2027-06-16-POOL", "2027-06-16", "Shared Guide Pool", SPRINTER_CONFIRMED, "08:00", "18:00", { resourcePool: TEST_POOL_ONE_GUIDE }),
+  withFlexibleVehicle(
+    testDeparture("TEST-AGT-2027-06-23-FLEX", "2027-06-23", "Flexible Vehicle", SPRINTER_CONFIRMED, "07:00", "16:00", { resourcePool: TEST_POOL_APTERA_FLEX }),
+  ),
   testDeparture("TEST-AGT-2027-06-17-POOL", "2027-06-17", "Shared Vehicle Pool", MINIVAN_ONLY, "08:00", "18:00", { resourcePool: TEST_POOL_ONE_VEHICLE }),
 ];
 

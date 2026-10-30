@@ -1,5 +1,5 @@
 import { chaniaBookingCore } from "../../../shared/destinations/chania";
-import { findChaniaBookingProduct } from "../../../shared/destinations/chania-products";
+import { CHANIA_TOUR_INCLUSIONS, findChaniaBookingProduct } from "../../../shared/destinations/chania-products";
 import { findChaniaDeparture, findChaniaTour } from "../../../shared/destinations/chania-tours";
 import { departureCapacity } from "../../../shared/world-booking/departures";
 import type { BookingSummaryRow } from "../../../shared/world-booking/email-shell";
@@ -81,10 +81,21 @@ export function departureRows(booking: BookingRow, audience: "customer" | "ops")
   rows.push({ label: "Group", value: "Small-group vehicle, maximum 10 passengers" });
   const ages = childrenAges(booking);
   if (ages.length) rows.push({ label: "Children's ages", value: ages.join(", ") });
+  const inclusions = CHANIA_TOUR_INCLUSIONS[booking.product_id];
+  if (inclusions) rows.push({ label: "Included", value: inclusions.summary });
   if (audience === "ops" && departure) {
+    const confirmation = departure.supplier.vehicleConfirmation;
     rows.push({
       label: "Vehicle status",
-      value: `6-seat minivan ${departure.supplier.vehicles.minivan6}; 10-seat Sprinter ${departure.supplier.vehicles.sprinter10}; online cap ${departureCapacity(departure)}`,
+      value: `6-seat minivan ${departure.supplier.vehicles.minivan6}; 10-seat Sprinter ${departure.supplier.vehicles.sprinter10}; online cap ${departureCapacity(departure)}${
+        confirmation
+          ? ` (${confirmation.flexible ? "one flexible vehicle, " : ""}${confirmation.source}; written reference ${confirmation.writtenReference ?? "PENDING"})`
+          : ""
+      }`,
+    });
+    rows.push({
+      label: "Guide status",
+      value: `${departure.supplier.guide}${departure.supplier.guideReservationVerified ? "" : " (date coverage unverified)"}`,
     });
   }
   if (audience === "ops" && booking.supplier_reference) rows.push({ label: "Supplier reference", value: booking.supplier_reference });

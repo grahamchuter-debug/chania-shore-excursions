@@ -18,12 +18,12 @@ import {
   FALASSARNA_COMMERCIALS,
   FALASSARNA_PRODUCT_ID,
 } from "../../../shared/destinations/chania-products";
-import { CHANIA_RESOURCE_POOLS_2027, SUPPLIER_STATED_POTENTIAL, resourcePoolFor } from "../../../shared/destinations/chania-resources";
+import { CHANIA_RESOURCE_POOLS_2027, SUPPLIER_STATED_POTENTIAL, poolSeatCap, resourcePoolFor } from "../../../shared/destinations/chania-resources";
 import { CHANIA_TOURS } from "../../../shared/destinations/chania-tours";
 import { departureCapacity, departureSaleBlock, returnBufferMinutes, weekdayOf } from "../../../shared/world-booking/departures";
 import { CHANNEL_APPROVALS, CHANNEL_RULES, allExposures, channelExposure, warningHoursFor, type ChannelId, type ChannelRules } from "../src/channels";
 import { productDepartureCostCents, supplierCosts } from "../src/vehicles";
-import { paymentRows } from "../src/notify";
+import { departureRows, paymentRows } from "../src/notify";
 import { notifyAllocationChanges } from "../src/vehicles";
 import { validDescriptorSuffix } from "../src/stripe-session-options";
 import { createFakeStripe, TEST_WEBHOOK_SECRET, type FakeStripe } from "./fake-stripe";
@@ -154,7 +154,7 @@ describe("checkout: party composition", () => {
     expect(call0.success_url).toContain("/book/ancient-aptera-chania-old-town/received/?session_id={CHECKOUT_SESSION_ID}");
     expect(call0.success_url).toContain("utm_source=google");
     expect(call0.line_items).toHaveLength(1);
-    expect((call0.line_items as Json[])[0]).toMatchObject({ quantity: 2, price_data: { unit_amount: 15400 } });
+    expect((call0.line_items as Json[])[0]).toMatchObject({ quantity: 2, price_data: { unit_amount: 16900 } });
     // Stripe minimum is 30 minutes; the hold outlives the session.
     const sessionExpiry = (call0.expires_at as number) * 1000;
     expect(sessionExpiry - Date.now()).toBeGreaterThanOrEqual(30 * 60_000);
@@ -174,24 +174,24 @@ describe("checkout: party composition", () => {
     expect(JSON.parse(booking(ok.json.reference).children_ages_json)).toEqual([4, 9]);
     const items = stripe.createCalls.at(-1)!.params.line_items as Json[];
     expect(items.map((i) => [i.quantity, i.price_data.unit_amount])).toEqual([
-      [2, 15400],
-      [2, 15400],
+      [2, 16900],
+      [2, 16900],
     ]);
   });
 
-  it("gives infants a seat at the full €154 seat price", async () => {
+  it("gives infants a seat at the full €169 seat price", async () => {
     const res = await checkout(body({ guests: { adults: 2, children: 0, infants: 1 } }));
     expect(res.status).toBe(200);
     expect(hold(res.json.reference).seats).toBe(3);
-    expect(booking(res.json.reference).amount_total_cents).toBe(3 * 15400);
+    expect(booking(res.json.reference).amount_total_cents).toBe(3 * 16900);
     const items = stripe.createCalls.at(-1)!.params.line_items as Json[];
-    expect(items.at(-1)).toMatchObject({ quantity: 1, price_data: { unit_amount: 15400 } });
+    expect(items.at(-1)).toMatchObject({ quantity: 1, price_data: { unit_amount: 16900 } });
   });
 
   it.each([4, 6, 7, 10])("accepts a party of %i on a departure with the 10-seat Sprinter confirmed", async (n) => {
     const res = await checkout(body({ departureId: SPRINTER, guests: { adults: n, children: 0, infants: 0 } }));
     expect(res.status).toBe(200);
-    expect(booking(res.json.reference).amount_total_cents).toBe(n * 15400);
+    expect(booking(res.json.reference).amount_total_cents).toBe(n * 16900);
     const alloc = db.query<Json>(`SELECT * FROM departure_allocations WHERE departure_id = ?`, SPRINTER)[0];
     expect(alloc).toMatchObject({ occupied_seats: n, vehicle: n <= 6 ? "minivan6" : "sprinter10", paid_seats: 0, paid_vehicle: null });
   });
@@ -292,15 +292,19 @@ describe("checkout: inventory", () => {
 });
 
 describe("checkout: departure rules", () => {
-  it("refuses real 2027 departures until a vehicle is confirmed, and reserve dates outright", async () => {
-    const core = APTERA_DEPARTURES_2027.find((d) => d.planStatus === "core")!;
-    const res = await checkout(body({ departureId: core.id }));
-    expect(res.status).toBe(409);
-    expect(res.json.code).toBe("VEHICLE_NOT_CONFIRMED");
-    const reserve = APTERA_DEPARTURES_2027.find((d) => d.planStatus === "reserve")!;
-    const blocked = await checkout(body({ departureId: reserve.id }));
-    expect(blocked.status).toBe(409);
-    expect(blocked.json.code).toBe("RESERVE_DATE");
+  it("refuses every real 2027 Aptera departure while guide coverage is unverified, even with the vehicle confirmed", async () => {
+    for (const d of APTERA_DEPARTURES_2027) {
+      const res = await checkout(body({ departureId: d.id, guests: { adults: 4, children: 0, infants: 0 } }));
+      expect(res.status).toBe(409);
+      expect(res.json.code).toBe("GUIDE_NOT_CONFIRMED");
+    }
+    expect(stripe.createCalls).toHaveLength(0);
+  });
+
+  it("still refuses a reserve date outright", async () => {
+    const reserve = { ...APTERA_DEPARTURES_2027[0], planStatus: "reserve" as const };
+    const block = departureSaleBlock({ departure: reserve, commercials: APTERA_COMMERCIALS, runtime: "test", now: new Date("2027-01-01T00:00:00Z") });
+    expect(block?.code).toBe("RESERVE_DATE");
   });
 
   it("refuses Tuesdays (Aptera closed)", async () => {
@@ -657,8 +661,10 @@ describe("availability endpoint", () => {
     expect(one).toMatchObject({ status: "few_left", seatsRemaining: 1 });
     const core = APTERA_DEPARTURES_2027.find((d) => d.planStatus === "core")!;
     const real = res.json.departures.find((d: Json) => d.id === core.id);
-    expect(real).toMatchObject({ status: "not_open", blockCode: "VEHICLE_NOT_CONFIRMED", seatsRemaining: null });
-    expect(res.json.pricing).toMatchObject({ adult: 154, child: 154, infant: 154, proposedNotApproved: true });
+    expect(real).toMatchObject({ status: "not_open", blockCode: "GUIDE_NOT_CONFIRMED", seatsRemaining: null, seatCap: 0 });
+    expect(res.json.pricing).toMatchObject({ adult: 169, child: 169, infant: 169, proposedNotApproved: true });
+    expect(res.json.inclusions).toMatchObject({ admissionAcknowledgement: null });
+    expect(res.json.inclusions.summary).toMatch(/admission is included/i);
     expect(res.json.maxSeatsPerBooking).toBe(10);
     expect(one.seatCap).toBe(6);
     expect(res.json.departures.find((d: Json) => d.id === SPRINTER).seatCap).toBe(10);
@@ -668,10 +674,9 @@ describe("availability endpoint", () => {
     const res = await call("GET", `/api/bookings/availability?productId=${PRODUCT}`, undefined, {}, makeEnv({ STAGING_ALLOW_UNAPPROVED_PRICE: "false", STAGING_TEST_DEPARTURES: "disabled" }));
     expect(res.json.pricing).toBeNull();
     expect(res.json.departures.some((d: Json) => d.testOnly)).toBe(false);
-    // Lean plan: 12 core dates listed; the 4 reserve dates are never shown.
-    expect(res.json.departures).toHaveLength(12);
-    const reserveIds = APTERA_DEPARTURES_2027.filter((d) => d.planStatus === "reserve").map((d) => d.id);
-    expect(res.json.departures.some((d: Json) => reserveIds.includes(d.id))).toBe(false);
+    // All 16 supplier-confirmed vehicle dates are listed, none open for booking.
+    expect(res.json.departures.map((d: Json) => d.id)).toEqual(APTERA_DEPARTURES_2027.map((d) => d.id));
+    expect(res.json.departures.every((d: Json) => d.status === "not_open" && d.blockCode === "GUIDE_NOT_CONFIRMED")).toBe(true);
   });
 });
 
@@ -707,15 +712,33 @@ describe("attribution", () => {
 });
 
 describe("2027 departure configuration", () => {
-  it("has 16 real departures (12 core, 4 reserve), none sellable today, none on a Tuesday", () => {
-    expect(APTERA_DEPARTURES_2027).toHaveLength(16);
-    expect(APTERA_DEPARTURES_2027.filter((d) => d.planStatus === "core")).toHaveLength(12);
+  it("has the 16 supplier-confirmed dates, all listed, none sellable today, none on a Tuesday", () => {
+    expect(APTERA_DEPARTURES_2027.map((d) => `${d.date} ${d.shipName} ${d.portArrival}-${d.portDeparture}`)).toEqual([
+      "2027-05-06 Celebrity Ascent 09:00-18:00",
+      "2027-05-12 Sun Princess 08:00-18:00",
+      "2027-05-19 Enchanted Princess 07:00-17:00",
+      "2027-06-02 Sun Princess 08:00-18:00",
+      "2027-06-11 Explorer of the Seas 08:00-17:00",
+      "2027-06-14 Resilient Lady 08:00-18:00",
+      "2027-07-09 Sun Princess 08:00-18:00",
+      "2027-07-23 Scarlet Lady 09:00-18:00",
+      "2027-08-05 Sun Princess 07:00-17:00",
+      "2027-08-30 Enchanted Princess 07:00-16:00",
+      "2027-09-03 Explorer of the Seas 08:00-17:00",
+      "2027-09-15 Sun Princess 08:00-18:00",
+      "2027-09-23 Celebrity Xcel 08:00-17:00",
+      "2027-10-06 Sun Princess 08:00-18:00",
+      "2027-10-15 Sky Princess 08:00-17:00",
+      "2027-10-21 Explorer of the Seas 08:00-17:00",
+    ]);
+    expect(APTERA_DEPARTURES_2027.every((d) => d.planStatus === "core")).toBe(true);
     for (const d of APTERA_DEPARTURES_2027) {
       expect(d.testOnly).toBeFalsy();
       expect(d.sellable.approved).toBe(false);
       expect(weekdayOf(d.date)).not.toBe(2);
       const block = departureSaleBlock({ departure: d, commercials: APTERA_COMMERCIALS, runtime: "live", now: new Date("2027-01-01T00:00:00Z") });
-      expect(block?.code).toBe(d.planStatus === "reserve" ? "RESERVE_DATE" : "VEHICLE_NOT_CONFIRMED");
+      expect(block?.code).toBe("GUIDE_NOT_CONFIRMED");
+      expect(returnBufferMinutes(d, APTERA_COMMERCIALS.tourDurationMinutes!)).toBeGreaterThanOrEqual(75);
     }
   });
 
@@ -723,19 +746,46 @@ describe("2027 departure configuration", () => {
     expect(APTERA_COMMERCIALS.priceApproval.approved).toBe(false);
   });
 
-  it("has no vehicle size confirmed and only unverified guide reservations on any real date", () => {
+  it("records the flexible vehicle as supplier confirmed and the guide as reserved with date coverage unverified", () => {
     for (const d of APTERA_DEPARTURES_2027) {
-      expect(d.supplier.vehicles).toEqual({ minivan6: "unconfirmed", sprinter10: "unconfirmed", sprinter19: "manual_only" });
+      expect(d.supplier.vehicles).toEqual({ minivan6: "confirmed", sprinter10: "confirmed", sprinter19: "manual_only" });
+      expect(d.supplier.vehicleConfirmation).toMatchObject({
+        status: "supplier_confirmed",
+        flexible: true,
+        source: "owner-relayed supplier confirmation 2026-10-30",
+        writtenReference: null,
+        writtenCopyFiled: false,
+      });
       expect(d.supplier.guide).toBe("reserved");
       expect(d.supplier.guideReservationVerified).toBe(false);
-      expect(departureCapacity(d)).toBe(0);
+      expect(departureCapacity(d)).toBe(10);
+      const pool = resourcePoolFor(d);
+      expect(pool).toMatchObject({ key: d.date, minivan6: 1, sprinter10: 1, maxVehicles: 1, licensedGuides: 0, verified: true });
+      expect(poolSeatCap(pool, { kind: "licensed", fromSeats: 1 })).toBe(0);
     }
+  });
+
+  it("flags the 9 July site-file mismatch and the shortest call without rewriting the schedule", () => {
+    const jul9 = APTERA_DEPARTURES_2027.find((d) => d.date === "2027-07-09")!;
+    expect(jul9.scheduleCrossCheck).toMatchObject({ status: "mismatch", siteArrival: "07:00" });
+    expect(jul9.portArrival).toBe("08:00");
+    const aug30 = APTERA_DEPARTURES_2027.find((d) => d.date === "2027-08-30")!;
+    expect(returnBufferMinutes(aug30, APTERA_COMMERCIALS.tourDurationMinutes!)).toBe(75);
+  });
+
+  it("does not touch Agia Triada or Falassarna dates", () => {
+    for (const d of [...AGIA_TRIADA_DEPARTURES_2027, ...FALASSARNA_DEPARTURES_2027]) {
+      expect(d.supplier.vehicleConfirmation).toBeUndefined();
+      expect(departureCapacity(d)).toBe(0);
+      if (!APTERA_DEPARTURES_2027.some((a) => a.date === d.date)) expect(CHANIA_RESOURCE_POOLS_2027[d.date]).toBeUndefined();
+    }
+    expect(Object.keys(CHANIA_RESOURCE_POOLS_2027).sort()).toEqual(APTERA_DEPARTURES_2027.map((d) => d.date).sort());
   });
 });
 
 const COSTS = JSON.stringify({
   currency: "EUR",
-  vehicleCents: { minivan6: 11100, sprinter10: 22200, sprinter19: 33300 },
+  vehicleCents: { minivan6: 13300, sprinter10: 22200, sprinter19: 33300 },
   guideCents: 4400,
   stripeFeePercent: 2.5,
   stripeFeeFixedCents: 25,
@@ -911,7 +961,7 @@ describe("no supplier costs in public output", () => {
       JSON.stringify(stripe.createCalls),
       ...outbox(res.json.reference).filter((m) => m.kind.startsWith("customer")).map((m) => m.payload_json),
     ].join("\n");
-    for (const secret of ["111", "222", "333", "44.00", "11100", "22200", "33300", "4400", "vehicleCents", "guideCents"]) {
+    for (const secret of ["133", "222", "333", "44.00", "13300", "22200", "33300", "4400", "vehicleCents", "guideCents"]) {
       expect(publicText).not.toContain(secret);
     }
   });
@@ -1092,9 +1142,9 @@ describe("tour-specific rules", () => {
     expect((stripe.createCalls.at(-1)!.params as Json).line_items[0].price_data.unit_amount).toBe(15400);
   });
 
-  it("still requires the Aptera admission acknowledgement (paid on site)", async () => {
+  it("no longer asks for an Aptera admission acknowledgement (adult admission is included)", async () => {
     const res = await checkout(body({ acknowledgements: { request: true, minimumNumbers: true, admissionExcluded: false } }));
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(200);
   });
 
   it("blocks dates whose opening is still to verify (holiday), in TEST and in the real plan", async () => {
@@ -1261,14 +1311,98 @@ describe("2027 three-tour lean plan", () => {
     }
   });
 
-  it("holds no real supplier pool until the supplier confirms in writing, and never treats potential as inventory", () => {
-    expect(Object.keys(CHANIA_RESOURCE_POOLS_2027)).toHaveLength(0);
-    for (const { d } of real) {
+  it("pools only the supplier-confirmed Aptera vehicles, no guides anywhere, and never treats potential as inventory", () => {
+    for (const { tour, d } of real) {
       const pool = resourcePoolFor(d);
-      expect(pool).toMatchObject({ minivan6: 0, sprinter10: 0, licensedGuides: 0, englishGuides: 0, verified: false });
-      expect(departureCapacity(d)).toBe(0);
+      expect(pool.licensedGuides + pool.englishGuides).toBe(0);
+      if (tour.product.id === PRODUCT) {
+        expect(pool).toMatchObject({ minivan6: 1, sprinter10: 1, maxVehicles: 1, verified: true });
+        expect(departureCapacity(d)).toBe(10);
+      } else {
+        expect(pool).toMatchObject({ minivan6: 0, sprinter10: 0, verified: false });
+        expect(departureCapacity(d)).toBe(0);
+      }
     }
     expect(SUPPLIER_STATED_POTENTIAL.vehiclesPerDay).toBeLessThanOrEqual(6);
     expect(SUPPLIER_STATED_POTENTIAL.licensedGuidesPerDay).toBeLessThanOrEqual(6);
+  });
+});
+
+describe("supplier-confirmed flexible vehicle (the 16 Aptera dates)", () => {
+  const FLEX = "TEST-APT-2027-06-23-FLEX";
+  const AGT_FLEX = "TEST-AGT-2027-06-23-FLEX";
+  const allocation = (id: string) => db.query<Json>(`SELECT * FROM departure_allocations WHERE departure_id = ?`, id)[0];
+
+  it.each([4, 6, 7, 10])("sells %i seats at €169 each on the flexible vehicle (minivan to 6, Sprinter from 7)", async (n) => {
+    const res = await checkout(body({ departureId: FLEX, guests: { adults: n, children: 0, infants: 0 } }));
+    expect(res.status).toBe(200);
+    expect(booking(res.json.reference).amount_total_cents).toBe(n * 16900);
+    expect(allocation(FLEX)).toMatchObject({ occupied_seats: n, vehicle: n <= 6 ? "minivan6" : "sprinter10" });
+    const claim = db.query<Json>(`SELECT * FROM resource_claims WHERE departure_id = ? AND kind = 'vehicle'`, FLEX)[0];
+    expect(claim.resource).toBe(n <= 6 ? "minivan6" : "sprinter10");
+  });
+
+  it("refuses 11 and counts an infant as a paying seat", async () => {
+    const eleven = await checkout(body({ departureId: FLEX, guests: { adults: 10, children: 0, infants: 1 } }));
+    expect(eleven.status).toBe(400);
+    const res = await checkout(body({ departureId: FLEX, guests: { adults: 3, children: 0, infants: 1 } }));
+    expect(res.status).toBe(200);
+    expect(hold(res.json.reference).seats).toBe(4);
+    expect(booking(res.json.reference).amount_total_cents).toBe(4 * 16900);
+  });
+
+  it("counts the flexible vehicle once: a second tour on the date cannot take the other size", async () => {
+    const apt = await checkout(body({ departureId: FLEX, guests: { adults: 2, children: 0, infants: 0 } }));
+    expect(apt.status).toBe(200);
+    const agt = await checkout(tourBody(AGIA_TRIADA_PRODUCT_ID, AGT_FLEX));
+    expect(agt.status).toBe(409);
+    expect(agt.json.code).toBe("RESOURCES_UNAVAILABLE");
+    expect(db.query<Json>(`SELECT COUNT(*) AS n FROM resource_claims WHERE kind = 'vehicle' AND pool_key = ?`, "TEST-POOL-2027-06-23-APT-FLEX")[0].n).toBe(1);
+  });
+
+  it("raises an admin notice (only) when cancellations take the flexible Sprinter back to minivan size", async () => {
+    const op = { "X-Chania-Operator-Token": "operator-unit-token" };
+    const five = await checkout(body({ departureId: FLEX, guests: { adults: 5, children: 0, infants: 0 } }));
+    const two = await checkout(body({ departureId: FLEX, guests: { adults: 2, children: 0, infants: 0 } }));
+    await payFor(five.json.sessionId);
+    await payFor(two.json.sessionId);
+    await notifyAllocationChanges(env);
+    expect(allocation(FLEX).paid_vehicle).toBe("sprinter10");
+    await call("POST", "/api/bookings/operator/decline", { reference: two.json.reference }, op);
+    await notifyAllocationChanges(env);
+    expect(allocation(FLEX).paid_vehicle).toBe("minivan6");
+    const notice = alerts("vehicle_allocation_changed").find((a) => /6-seat minivan/.test(a.message) && /resized/.test(a.message));
+    expect(notice).toBeTruthy();
+    expect(booking(five.json.reference).status).toBe("requested");
+    expect(stripe.refunds).toHaveLength(1);
+  });
+
+  it("keeps the 7-day warning and the 72-hour run/cancel decision active on a real confirmed-vehicle date (alert only)", async () => {
+    const realId = "APT-2027-05-12";
+    const res = await checkout(body({ guests: { adults: 1, children: 0, infants: 0 } }));
+    await payFor(res.json.sessionId);
+    db.sqlite.prepare(`UPDATE bookings SET departure_id = ? WHERE booking_reference = ?`).run(realId, res.json.reference);
+    db.sqlite.prepare(`UPDATE seat_holds SET departure_id = ? WHERE booking_reference = ?`).run(realId, res.json.reference);
+    vi.setSystemTime(new Date("2027-05-05T06:00:00Z"));
+    const week = await runScheduledJobs(env);
+    expect(week.viability.belowMinimum).toContain(realId);
+    expect(alerts("below_minimum_warning").some((a) => a.departure_id === realId && /T-168h/.test(a.message))).toBe(true);
+    vi.setSystemTime(new Date("2027-05-09T06:00:00Z"));
+    const decision = await runScheduledJobs(env);
+    expect(decision.departuresBelowMinimum).toContain(realId);
+    expect(booking(res.json.reference).status).toBe("action_required");
+    expect(stripe.refunds).toHaveLength(0);
+  });
+
+  it("states the inclusion to customers and the vehicle/guide status to ops", async () => {
+    const res = await checkout(body({ guests: { adults: 2, children: 0, infants: 0 } }));
+    db.sqlite.prepare(`UPDATE bookings SET departure_id = ? WHERE booking_reference = ?`).run("APT-2027-08-30", res.json.reference);
+    const row = booking(res.json.reference) as never;
+    const customer = Object.fromEntries(departureRows(row, "customer").map((r) => [r.label, r.value]));
+    expect(customer.Included).toMatch(/Aptera admission is included/);
+    expect(customer["Vehicle status"]).toBeUndefined();
+    const ops = Object.fromEntries(departureRows(row, "ops").map((r) => [r.label, r.value]));
+    expect(ops["Vehicle status"]).toMatch(/one flexible vehicle, owner-relayed supplier confirmation 2026-10-30; written reference PENDING/);
+    expect(ops["Guide status"]).toBe("reserved (date coverage unverified)");
   });
 });

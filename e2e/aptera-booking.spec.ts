@@ -1,5 +1,6 @@
 import { expect, test, type Frame, type Page, type TestInfo } from "@playwright/test";
 import { CARDS, browserOf, goToStripe, isDesktop, payWithCard, record, shot } from "./helpers";
+import { APTERA_DEPARTURES_2027 } from "../shared/destinations/chania-departures";
 
 const SEO_PAGE = "/shore-excursions/ancient-aptera-excursion/";
 const BOOK_PAGE = "/book/ancient-aptera-chania-old-town/";
@@ -27,7 +28,8 @@ async function fillBookingForm(page: Page, info: TestInfo, opts: { departure: st
   await page.getByTestId("lead-phone").fill("+44 7700 900123");
   await page.getByTestId("ack-request").check();
   await page.getByTestId("ack-minimum").check();
-  await page.getByTestId("ack-admission").check();
+  await expect(page.getByTestId("ack-admission")).toHaveCount(0);
+  await expect(page.getByTestId("inclusions-summary")).toContainText(/admission is included/i);
   await expect(page.getByTestId("total")).toContainText("€");
 }
 
@@ -90,12 +92,18 @@ test.describe("Aptera booking — staging", () => {
     await expect(page.getByTestId("departure-list")).toBeVisible();
     await expect(page.getByTestId("departure-TEST-2027-05-11-TUESDAY")).toBeDisabled();
     await expect(page.getByTestId("departure-TEST-2026-10-31-CUTOFF")).toBeDisabled();
-    await expect(page.getByTestId("departure-APT-2027-05-12")).toBeDisabled();
+    // All 16 supplier-vehicle-confirmed dates are listed but stay unbookable (guide coverage unverified).
+    expect(APTERA_DEPARTURES_2027).toHaveLength(16);
+    for (const d of APTERA_DEPARTURES_2027) {
+      await expect(page.getByTestId(`departure-${d.id}`)).toBeDisabled();
+      await expect(page.getByTestId(`departure-${d.id}`)).toContainText(/not open yet/i);
+    }
     // Minivan-only departures stop at 6; a confirmed Sprinter allows up to 10. Parallel runs hold
     // seats, so each cap is min(vehicle seats, seats left now).
     for (const [id, vehicleSeats, step] of [
       ["TEST-2027-09-15-C", 6, "04-max-six-seats"],
       ["TEST-2027-10-06-D", 10, "04b-max-ten-seats"],
+      ["TEST-APT-2027-06-23-FLEX", 10, "04c-flexible-vehicle"],
     ] as const) {
       const dep = page.getByTestId(`departure-${id}`);
       await dep.click();
@@ -107,8 +115,8 @@ test.describe("Aptera booking — staging", () => {
       await expect(page.getByTestId("adults-count")).toHaveText(String(cap));
       await expect(page.getByTestId("adults-plus")).toBeDisabled();
       await expect(page.getByTestId("infants-plus")).toBeDisabled();
-      await expect(page.getByTestId("price-breakdown")).toContainText("€154");
-      await expect(page.getByTestId("total")).toContainText(`€${(154 * cap).toLocaleString("en-GB")}`);
+      await expect(page.getByTestId("price-breakdown")).toContainText("€169");
+      await expect(page.getByTestId("total")).toContainText(`€${(169 * cap).toLocaleString("en-GB")}`);
       await shot(page, info, step);
       for (let i = 0; i < 12 && (await page.getByTestId("adults-minus").isEnabled()); i++) {
         await page.getByTestId("adults-minus").click();

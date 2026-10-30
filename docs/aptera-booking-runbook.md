@@ -64,8 +64,9 @@ Applies to the Chania bookings Worker. Supplier identity, contact details and co
 | T-48h | `cutoff_reached_unconfirmed` | Enough guests but no supplier confirmation recorded |
 
 Projected profit uses the private `SUPPLIER_COSTS_JSON` Worker secret, generated from the
-gitignored `config/private/aptera-economics.json` with
-`node scripts/aptera-economics.mjs --worker-secret | npx wrangler secret put SUPPLIER_COSTS_JSON --config workers/bookings/wrangler.jsonc`.
+gitignored `config/private/chania-tours-economics.json` with
+`node scripts/chania-economics.mjs --worker-secret | npx wrangler secret put SUPPLIER_COSTS_JSON --config workers/bookings/wrangler.jsonc`.
+Aptera is modelled at the proposed €169 per seat with adult admission included (children enter free).
 Without that secret the loss check is skipped; every other check still runs.
 
 ## `action_required`

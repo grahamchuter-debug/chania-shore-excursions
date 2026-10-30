@@ -1,5 +1,5 @@
 import type { DepartureConfig } from "../world-booking/departures";
-import { TEST_POOL_ONE_GUIDE, TEST_POOL_ONE_VEHICLE } from "./chania-departures";
+import { APTERA_DEPARTURES_2027, TEST_POOL_APTERA_FLEX, TEST_POOL_ONE_GUIDE, TEST_POOL_ONE_VEHICLE } from "./chania-departures";
 
 /**
  * Supplier resources shared by every Chania tour on a date: vehicles by size and guides by type.
@@ -9,8 +9,8 @@ import { TEST_POOL_ONE_GUIDE, TEST_POOL_ONE_VEHICLE } from "./chania-departures"
  * hold, so two tours can never be given the same vehicle or guide.
  *
  * Counts here are CONFIRMED resources only. The supplier says up to 6 vehicles and 6 licensed guides a
- * day are possible with notice: that is potential, never inventory, so every real 2027 pool is zero
- * until the supplier confirms vehicles and guides for that date in writing.
+ * day are possible with notice: that is potential, never inventory, so a real 2027 pool stays at zero
+ * until the supplier confirms vehicles or guides for that date.
  * The 19-seat Sprinter is never pooled (manual admin path with customer consent only).
  */
 
@@ -27,6 +27,8 @@ export type ResourcePool = PoolCounts & {
   key: string;
   verified: boolean;
   source: string;
+  /** Vehicles the supplier provides in total; a flexible vehicle is counted in both sizes but once here. */
+  maxVehicles?: number;
 };
 
 /** null = the tour never needs a guide; fromSeats = occupied seats at which a guide must be claimed. */
@@ -45,13 +47,40 @@ const TEST_POOLS: Readonly<Record<string, ResourcePool>> = {
   [TEST_POOL_ONE_VEHICLE]: { key: TEST_POOL_ONE_VEHICLE, minivan6: 1, sprinter10: 0, licensedGuides: 2, englishGuides: 0, verified: true, source: "TEST" },
   "TEST-POOL-FAL-GUIDE": { key: "TEST-POOL-FAL-GUIDE", minivan6: 1, sprinter10: 1, licensedGuides: 0, englishGuides: 1, verified: true, source: "TEST" },
   "TEST-POOL-FAL-NOGUIDE": { key: "TEST-POOL-FAL-NOGUIDE", minivan6: 1, sprinter10: 1, licensedGuides: 0, englishGuides: 0, verified: true, source: "TEST" },
+  // Two guides so a second tour on the date can only be refused for the single flexible vehicle.
+  [TEST_POOL_APTERA_FLEX]: {
+    key: TEST_POOL_APTERA_FLEX,
+    minivan6: 1,
+    sprinter10: 1,
+    maxVehicles: 1,
+    licensedGuides: 2,
+    englishGuides: 0,
+    verified: true,
+    source: "TEST",
+  },
 };
 
 /**
- * Confirmed 2027 pools by date. Empty on purpose: add a date only when the supplier has confirmed
- * its vehicles and guides in writing, with the reference in `source`.
+ * Confirmed 2027 pools by date. Only the 16 Ancient Aptera dates have a confirmed vehicle: one flexible
+ * vehicle (counted once via maxVehicles; 6-seat minivan or 10-seat Sprinter as bookings need).
+ * Guides stay at zero: the "two reserved licensed guides" are not yet matched to any date, so no
+ * departure can claim a guide (and none can take seats) until that is verified per date.
  */
-export const CHANIA_RESOURCE_POOLS_2027: Readonly<Record<string, ResourcePool>> = {};
+export const CHANIA_RESOURCE_POOLS_2027: Readonly<Record<string, ResourcePool>> = Object.fromEntries(
+  APTERA_DEPARTURES_2027.filter((d) => d.supplier.vehicleConfirmation?.status === "supplier_confirmed").map((d) => [
+    d.date,
+    {
+      key: d.date,
+      minivan6: 1,
+      sprinter10: 1,
+      maxVehicles: 1,
+      licensedGuides: 0,
+      englishGuides: 0,
+      verified: true,
+      source: `${d.supplier.vehicleConfirmation!.source}: one flexible 10-seat vehicle; guides not confirmed for this date`,
+    },
+  ]),
+);
 
 /**
  * The pool a departure draws from. Real departures share the pool of their date; TEST rows without an

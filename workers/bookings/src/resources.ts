@@ -29,15 +29,18 @@ function occupiedOf(departureColumn: string, nowParam: string): string {
 /** Guide threshold that never triggers, for tours without a guide requirement. */
 const NO_GUIDE = 1_000_000;
 
+/** Stands in for a pool without a max_vehicles cap. */
+const UNCAPPED_VEHICLES = 1_000_000;
+
 export function poolSyncStatement(env: DbEnv, pool: ResourcePool, nowIso: string): D1PreparedStatement {
   return env.DB.prepare(
-    `INSERT INTO resource_pools (pool_key, minivan6, sprinter10, licensed_guides, english_guides, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    `INSERT INTO resource_pools (pool_key, minivan6, sprinter10, licensed_guides, english_guides, max_vehicles, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?7, ?6)
      ON CONFLICT(pool_key) DO UPDATE SET
        minivan6 = excluded.minivan6, sprinter10 = excluded.sprinter10,
        licensed_guides = excluded.licensed_guides, english_guides = excluded.english_guides,
-       updated_at = excluded.updated_at`,
-  ).bind(pool.key, pool.minivan6, pool.sprinter10, pool.licensedGuides, pool.englishGuides, nowIso);
+       max_vehicles = excluded.max_vehicles, updated_at = excluded.updated_at`,
+  ).bind(pool.key, pool.minivan6, pool.sprinter10, pool.licensedGuides, pool.englishGuides, nowIso, pool.maxVehicles ?? null);
 }
 
 /** Drops claims whose departure no longer has the occupancy that needs them (expired, released, refunded). */
@@ -68,7 +71,8 @@ export function downgradeVehicleStatement(env: DbEnv, nowIso: string, bookingRef
 /**
  * Claims (or upgrades) the vehicle departure ?1 needs once booking ?2 adds ?3 seats:
  * keep the current vehicle while it fits; 1–6 prefers a free minivan, else a free Sprinter;
- * 7–10 needs the Sprinter. No claim is written when nothing fits.
+ * 7–10 needs the Sprinter. A departure without a vehicle also needs one of the pool's max_vehicles
+ * to be free (a flexible vehicle counts once). No claim is written when nothing fits.
  */
 function vehicleClaimStatement(env: DbEnv, ctx: ClaimContext, args: ClaimArgs): D1PreparedStatement {
   return env.DB.prepare(
@@ -77,9 +81,9 @@ function vehicleClaimStatement(env: DbEnv, ctx: ClaimContext, args: ClaimArgs): 
        SELECT CASE
          WHEN need > ${VEHICLE_SEATS.sprinter10} THEN NULL
          WHEN need <= ${VEHICLE_SEATS.minivan6} AND cur IS NOT NULL THEN cur
-         WHEN need <= ${VEHICLE_SEATS.minivan6} AND free_minivan > 0 THEN 'minivan6'
+         WHEN need <= ${VEHICLE_SEATS.minivan6} AND free_minivan > 0 AND (cur IS NOT NULL OR free_any > 0) THEN 'minivan6'
          WHEN cur = 'sprinter10' THEN 'sprinter10'
-         WHEN free_sprinter > 0 THEN 'sprinter10'
+         WHEN free_sprinter > 0 AND (cur IS NOT NULL OR free_any > 0) THEN 'sprinter10'
          ELSE NULL END AS choice
        FROM (SELECT
          ${OCCUPIED_EXCLUDING} + ?3 AS need,
@@ -87,7 +91,9 @@ function vehicleClaimStatement(env: DbEnv, ctx: ClaimContext, args: ClaimArgs): 
          COALESCE((SELECT minivan6 FROM resource_pools WHERE pool_key = ?5), 0)
            - (SELECT COUNT(*) FROM resource_claims WHERE pool_key = ?5 AND kind = 'vehicle' AND resource = 'minivan6' AND departure_id <> ?1) AS free_minivan,
          COALESCE((SELECT sprinter10 FROM resource_pools WHERE pool_key = ?5), 0)
-           - (SELECT COUNT(*) FROM resource_claims WHERE pool_key = ?5 AND kind = 'vehicle' AND resource = 'sprinter10' AND departure_id <> ?1) AS free_sprinter
+           - (SELECT COUNT(*) FROM resource_claims WHERE pool_key = ?5 AND kind = 'vehicle' AND resource = 'sprinter10' AND departure_id <> ?1) AS free_sprinter,
+         COALESCE((SELECT max_vehicles FROM resource_pools WHERE pool_key = ?5), ${UNCAPPED_VEHICLES})
+           - (SELECT COUNT(*) FROM resource_claims WHERE pool_key = ?5 AND kind = 'vehicle' AND departure_id <> ?1) AS free_any
        )
      ) WHERE choice IS NOT NULL
      ON CONFLICT(departure_id, kind) DO UPDATE SET resource = excluded.resource, pool_key = excluded.pool_key, updated_at = excluded.updated_at`,
@@ -183,8 +189,9 @@ export function effectiveSeatCap(ctx: ClaimContext, departureId: string, claims:
   const others = claims.filter((c) => c.departure_id !== departureId);
   const used = (kind: string, resource: string) => others.filter((c) => c.kind === kind && c.resource === resource).length;
   const ownVehicle = own.find((c) => c.kind === "vehicle")?.resource;
-  const freeSprinter = ctx.pool.sprinter10 - used("vehicle", "sprinter10") > 0;
-  const freeMinivan = ctx.pool.minivan6 - used("vehicle", "minivan6") > 0;
+  const vehicleSlotFree = ctx.pool.maxVehicles == null || ctx.pool.maxVehicles - others.filter((c) => c.kind === "vehicle").length > 0;
+  const freeSprinter = vehicleSlotFree && ctx.pool.sprinter10 - used("vehicle", "sprinter10") > 0;
+  const freeMinivan = vehicleSlotFree && ctx.pool.minivan6 - used("vehicle", "minivan6") > 0;
   const vehicleSeats =
     ownVehicle === "sprinter10" || freeSprinter
       ? VEHICLE_SEATS.sprinter10

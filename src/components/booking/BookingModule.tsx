@@ -14,7 +14,7 @@ const MODULE_POINTS: Record<string, readonly string[]> = {
     "Departs Souda Cruise Port on selected 2027 cruise dates. Our local partner's typical plan, about 5 hours in all: 15–20 minutes' drive to Ancient Aptera, a guided visit of about 90 minutes, 20–25 minutes on to Chania Old Town, a guided walk of about 2 hours, then about 15 minutes back to the port. Timings vary with traffic and on the day.",
     "Licensed English-speaking guide.",
     SEATS_NOTE,
-    "Ancient Aptera admission is not included: you pay at the site (currently €10, reduced €5; 2027 prices not yet published). The site is closed on Tuesdays.",
+    "Adult Ancient Aptera admission is included in the price; under-18s enter free under Ministry of Culture rules. The site is closed on Tuesdays.",
     RETURN_NOTE,
     MINIMUM_NOTE,
   ],
