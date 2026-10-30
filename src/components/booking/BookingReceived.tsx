@@ -170,9 +170,9 @@ export function BookingReceived({ product }: { product: BookingProductRef }) {
       <div className="mt-5 space-y-2 text-gray-800">
         <p>We&apos;ve emailed your booking acknowledgement with your payment details. Your booking is provisional: this is not yet a confirmation of your excursion.</p>
         <p>
-          The departure runs once it has at least 4 paying passengers and our local partner confirms the vehicle and guide. We&apos;ll email you when your places are confirmed, with the meeting point and joining instructions. Please don&apos;t rely on any other arrangements until then.
+          The departure runs once it has at least 4 paying passengers and our local partner confirms the vehicle and guide. We&apos;ll confirm whether your departure runs no later than 72 hours before your ship&apos;s arrival, and email you when your places are confirmed, with the meeting point and joining instructions. Please don&apos;t rely on any other arrangements until then.
         </p>
-        <p>If we cancel the departure for any reason, including too few passengers, the full amount you paid is refunded to your card.</p>
+        <p>If we cancel the departure because too few passengers have booked, or for any other reason, the full amount you paid is refunded to your card.</p>
       </div>
     </div>
   );

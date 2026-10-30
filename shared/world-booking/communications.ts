@@ -95,7 +95,10 @@ export function requestedCustomerEmail(input: {
   customerName?: string;
   brand: CustomerEmailShellInput["brand"];
   extraRows?: BookingSummaryRow[];
+  /** Minimum-departure terms; when given, the email states them exactly. */
+  departureTerms?: { minimumPassengers: number; decisionHoursBeforeArrival: number };
 }): RequestReceiptContent {
+  const terms = input.departureTerms;
   const firstName = firstNameFromFullName(input.customerName ?? "");
   const guestsLabel = guestCountLabel(input.product, input.guests);
   const shell: CustomerEmailShellInput = {
@@ -120,9 +123,11 @@ export function requestedCustomerEmail(input: {
     infoPanel: {
       title: "What happens next",
       paragraphs: [
-        "This small-group departure runs once the minimum number of guests is reached and our local partner confirms the vehicle and guide for your date.",
+        terms
+          ? `This small-group departure runs once it has at least ${terms.minimumPassengers} paying passengers and our local partner confirms the vehicle and guide for your date. We'll confirm whether your departure runs no later than ${terms.decisionHoursBeforeArrival} hours before your ship's arrival.`
+          : "This small-group departure runs once the minimum number of guests is reached and our local partner confirms the vehicle and guide for your date.",
         "We'll email you again when your places are confirmed. Meeting point and joining instructions are sent with that confirmation — please don't rely on any other arrangements until then.",
-        "If we cancel the departure for any reason, including too few passengers, you receive a full refund of the amount you paid, to your original payment method.",
+        "If we cancel the departure because too few passengers have booked, or for any other reason, you receive a full refund of the amount you paid, to your original payment method.",
       ],
     },
   };

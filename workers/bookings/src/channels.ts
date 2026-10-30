@@ -160,6 +160,13 @@ const CRITICAL: ReadonlyArray<keyof ChannelRules["rules"]> = [
   "commission",
 ];
 
+/**
+ * Owner decision 2026-10-30: direct Wow A Tour bookings only. Viator and GetYourGuide are disabled
+ * outright; approvals and verified rules cannot expose a disabled channel. Re-enabling needs a new,
+ * recorded owner decision and a code change.
+ */
+export const CHANNEL_ENABLED: Readonly<Record<ChannelId, boolean>> = { direct: true, viator: false, getyourguide: false };
+
 /** Owner approvals (none given). Changing these needs an explicit, recorded owner decision. */
 export type ChannelApprovals = {
   getyourguide: { cancellationTermsApproved: boolean; approvedBy: string | null; approvedAt: string | null };
@@ -186,6 +193,7 @@ export function channelExposure(
   const rules = (options.rules ?? CHANNEL_RULES)[channel];
   const approvals = options.approvals ?? CHANNEL_APPROVALS;
   const reasons: string[] = [];
+  if (!CHANNEL_ENABLED[channel]) reasons.push("channel disabled by the owner (direct bookings only, decided 2026-10-30)");
   if (input.saleBlock) reasons.push(`not sellable (${input.saleBlock.code})`);
   const unverified = unverifiedRules(rules);
   if (unverified.length) reasons.push(`rules unverified: ${unverified.join(", ")}`);

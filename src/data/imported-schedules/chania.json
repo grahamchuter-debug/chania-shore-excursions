@@ -1252,8 +1252,8 @@
     "date": "2027-06-06",
     "ship": "Enchanted Princess",
     "cruiseLine": "Princess Cruises",
-    "arrival": "07:00",
-    "departure": "17:00",
+    "arrival": "08:00",
+    "departure": "18:00",
     "callType": "Port of call",
     "timeInPort": "10h"
   },
@@ -1447,10 +1447,10 @@
     "date": "2027-07-03",
     "ship": "Sun Princess",
     "cruiseLine": "Princess Cruises",
-    "arrival": "07:00",
+    "arrival": "08:00",
     "departure": "18:00",
     "callType": "Port of call",
-    "timeInPort": "11h"
+    "timeInPort": "10h"
   },
   {
     "date": "2027-07-06",
@@ -1483,10 +1483,10 @@
     "date": "2027-07-09",
     "ship": "Sun Princess",
     "cruiseLine": "Princess Cruises",
-    "arrival": "07:00",
+    "arrival": "08:00",
     "departure": "18:00",
     "callType": "Port of call",
-    "timeInPort": "11h"
+    "timeInPort": "10h"
   },
   {
     "date": "2027-07-10",
@@ -1670,8 +1670,8 @@
     "date": "2027-08-25",
     "ship": "Sun Princess",
     "cruiseLine": "Princess Cruises",
-    "arrival": "07:00",
-    "departure": "17:00",
+    "arrival": "08:00",
+    "departure": "18:00",
     "callType": "Port of call",
     "timeInPort": "10h"
   },
@@ -1733,9 +1733,9 @@
     "ship": "Enchanted Princess",
     "cruiseLine": "Princess Cruises",
     "arrival": "07:00",
-    "departure": "16:00",
+    "departure": "17:00",
     "callType": "Port of call",
-    "timeInPort": "9h"
+    "timeInPort": "10h"
   },
   {
     "date": "2027-09-08",

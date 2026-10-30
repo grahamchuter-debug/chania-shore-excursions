@@ -5,8 +5,8 @@
  * Supplier progress and our own approval are separate fields on purpose:
  *   per-date vehicle availability by size + guide status (supplier facts), and,
  *   independently, sellable.approved (an explicit Wow A Tour decision).
- * Public payment needs a confirmed vehicle AND a confirmed guide AND price approved AND
- * sellable AND not past cutoff.
+ * Public payment needs a confirmed vehicle AND written guide coverage for the date AND an open
+ * product release gate (if any) AND price approved AND sellable AND not past cutoff.
  *
  * Seat cap per departure (one vehicle only, never auto-split across two):
  *   sprinter10 confirmed or guaranteed -> 10 seats
@@ -52,6 +52,20 @@ export type VehicleConfirmationRecord = {
   /** The supplier's written reference for the confirmation; null until a written copy is filed. */
   writtenReference: string | null;
   writtenCopyFiled: boolean;
+  /** What the owner has said about the written copy while it is not yet filed. */
+  writtenCopyStatus?: string;
+};
+
+/**
+ * Product-wide release gate: a real departure only sells once every date in the gate has written guide
+ * coverage. Computed from the departure list, so it opens by itself when the last date is covered.
+ */
+export type ReleaseGate = {
+  id: string;
+  open: boolean;
+  requirement: string;
+  coveredDates: number;
+  requiredDates: number;
 };
 
 /** "not_required" = driver-led product (no licensed guiding is promised). */
@@ -90,7 +104,10 @@ export type DepartureConfig = {
     guide: GuideStatus;
     /** Guides the supplier says are reserved for this date; null = not stated. */
     guidesReserved: number | null;
-    /** False until the supplier's reservation is matched to this exact date in writing. */
+    /**
+     * Written guide coverage confirmed for this exact date (the supplier's written confirmation that a
+     * licensed guide covers it; a named guide is not required). False keeps the departure unsellable.
+     */
     guideReservationVerified: boolean;
     supplierReference: string | null;
     notes: readonly string[];
@@ -110,6 +127,8 @@ export type DepartureConfig = {
   opening?: { status: "published_pattern" | "to_verify"; note: string };
   /** Supplier resource pool (vehicles and guides) this departure draws from; defaults to its date. */
   resourcePool?: string;
+  /** Product-wide gate that must be open before this (real) departure can sell. */
+  releaseGate?: ReleaseGate;
 };
 
 export type DepartureCommercials = {
@@ -144,6 +163,7 @@ export type SaleBlockCode =
   | "ITINERARY_NOT_CONFIRMED"
   | "VEHICLE_NOT_CONFIRMED"
   | "GUIDE_NOT_CONFIRMED"
+  | "RELEASE_GATE_CLOSED"
   | "RESOURCES_UNAVAILABLE"
   | "NOT_APPROVED_FOR_SALE"
   | "PRICE_NOT_APPROVED"
@@ -304,8 +324,11 @@ export function departureSaleBlock(input: {
     };
   }
   const guide = departure.supplier.guide;
-  if (guide !== "not_required" && (guide !== "confirmed" || !departure.supplier.guideReservationVerified)) {
+  if (guide !== "not_required" && (guide === "unconfirmed" || !departure.supplier.guideReservationVerified)) {
     return { code: "GUIDE_NOT_CONFIRMED", message: "This departure is not open for booking yet." };
+  }
+  if (departure.releaseGate && !departure.releaseGate.open) {
+    return { code: "RELEASE_GATE_CLOSED", message: "This departure is not open for booking yet." };
   }
   if (!departure.sellable.approved) {
     return { code: "NOT_APPROVED_FOR_SALE", message: "This departure is not open for booking yet." };

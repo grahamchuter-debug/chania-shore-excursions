@@ -15,6 +15,10 @@
  * FAQ section, JSON-LD (except the sitewide TravelAgency block) and all visible text outside the
  * "Related guides" list.
  *
+ * Owner-approved copy changes are listed in the snapshot's `approvedChanges` (route, exact old and new
+ * text). The check requires the new text to be present and puts the old text back before comparing, so
+ * nothing else on the page may differ. Taking a new snapshot clears the list.
+ *
  * Booking modules are looked for on every exported page: production checks fail on any; staging
  * checks fail on any outside the pages allowed to carry one (the two excursions above and the
  * staging-only Falassarna draft).
@@ -64,10 +68,25 @@ const allowBookingModule = args.includes("--allow-booking-module");
 const [mode = "check", outArg] = args.filter((a) => !a.startsWith("--"));
 const moduleCounts = {};
 
-function collect(outDir) {
+const approvalFailures = [];
+
+/** Puts each approved change back to its old text; the new text must appear (visible FAQ + JSON-LD at least). */
+function revertApprovedChanges(route, html, approved) {
+  for (const change of approved.filter((c) => c.route === route)) {
+    const found = html.split(change.to).length - 1;
+    if (found < 2) {
+      approvalFailures.push(`${route}: approved change not found as recorded (${found} occurrence(s) of the new text): ${change.element}`);
+      continue;
+    }
+    html = html.split(change.to).join(change.from);
+  }
+  return html;
+}
+
+function collect(outDir, approved = []) {
   const pages = {};
   for (const [route, file] of [...htmlRoutes(outDir)].sort(([a], [b]) => a.localeCompare(b))) {
-    let html = readFileSync(file, "utf8");
+    let html = revertApprovedChanges(route, readFileSync(file, "utf8"), approved);
     const stripped = stripBookingModules(html);
     if (stripped.count) moduleCounts[route] = stripped.count;
     if (!isProtected(route)) continue;
@@ -89,14 +108,16 @@ if (!existsSync(outDir)) {
 
 if (mode === "snapshot") {
   const pages = collect(outDir);
-  writeFileSync(SNAPSHOT, JSON.stringify({ source: outDir, pages }, null, 2) + "\n");
+  writeFileSync(SNAPSHOT, JSON.stringify({ source: outDir, pages, approvedChanges: [] }, null, 2) + "\n");
   console.log(`Wrote ${Object.keys(pages).length} protected pages to ${SNAPSHOT}`);
   process.exit(0);
 }
 
-const expected = JSON.parse(readFileSync(SNAPSHOT, "utf8")).pages;
-const actual = collect(outDir);
-const failures = [];
+const snapshot = JSON.parse(readFileSync(SNAPSHOT, "utf8"));
+const expected = snapshot.pages;
+const approved = snapshot.approvedChanges ?? [];
+const actual = collect(outDir, approved);
+const failures = [...approvalFailures];
 for (const [route, want] of Object.entries(expected)) {
   const got = actual[route];
   if (!got) {
@@ -122,6 +143,7 @@ if (failures.length) {
   process.exit(1);
 }
 console.log(`Ranking check passed: ${count} protected pages unchanged (title, meta description, canonical, robots, H1; Aptera and Agia Triada lead, FAQ, JSON-LD, body text).`);
+for (const change of approved) console.log(`  approved change applied exactly as recorded on ${change.route}: ${change.element} (${change.approvedBy}, ${change.approvedOn})`);
 if (allowBookingModule) {
   for (const route of MODULE_ALLOWED) {
     console.log(`  --allow-booking-module: ${moduleCounts[route] ?? 0} booking module element(s) excluded on ${route}; everything else compared strictly.`);

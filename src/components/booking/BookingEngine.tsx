@@ -340,7 +340,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
         <label className="flex gap-3 text-sm text-gray-800">
           <input type="checkbox" className="mt-1 h-5 w-5" checked={ackMinimum} onChange={(e) => setAckMinimum(e.target.checked)} data-testid="ack-minimum" />
           <span>
-            {`I understand my booking is provisional: the departure needs at least ${minimum} paying passengers (infants included) and our local partner's confirmation of vehicle and guide. You decide whether it runs no later than ${decisionHours} hours before my ship arrives, and if you cancel for any reason I get a full refund.`}
+            {`I understand my booking is provisional: the departure needs at least ${minimum} paying passengers (infants included) and our local partner's confirmation of vehicle and guide. You'll tell me whether it runs no later than ${decisionHours} hours before my ship's arrival. If you cancel because too few passengers have booked, or for any other reason, I get a full refund.`}
           </span>
         </label>
         {needsAdmissionAck && (
@@ -392,7 +392,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
           {submitting ? "Opening secure payment…" : "Continue to secure payment"}
         </button>
         <p className="mt-3 text-xs text-gray-600">
-          Payment is taken securely by Stripe in euros. We&apos;ll email your booking acknowledgement with your payment details straight away. Your booking stays provisional until we email your confirmation.
+          You&apos;re booking directly with Wow A Tour. Payment is taken securely by Stripe in euros. We&apos;ll email your booking acknowledgement with your payment details straight away. Your booking stays provisional until we email your confirmation.
         </p>
       </div>
     </form>

@@ -440,7 +440,7 @@ export const excursions: ExcursionPage[] = [
       {
         question: "Is Aptera entry included?",
         answer:
-          "Operators coordinate entry where applicable. Confirm fees and access when booking — archaeological site policies can change seasonally.",
+          "Yes. Standard adult admission to Ancient Aptera is included in the excursion price. Under-18s, and other visitors eligible under Greek Ministry of Culture rules, enter free of charge.",
       },
       {
         question: "How much time do we spend at the site?",

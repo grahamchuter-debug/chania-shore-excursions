@@ -282,5 +282,16 @@
       },
       "textOutsideRelatedGuidesSha256": "353ba077105d4d4f3c28153fe47a4364a21cc91a6b5424304d0338b09d5a2fb3"
     }
-  }
+  },
+  "approvedChanges": [
+    {
+      "route": "/shore-excursions/ancient-aptera-excursion/",
+      "element": "FAQ answer to 'Is Aptera entry included?' (visible FAQ and FAQPage JSON-LD)",
+      "from": "Operators coordinate entry where applicable. Confirm fees and access when booking — archaeological site policies can change seasonally.",
+      "to": "Yes. Standard adult admission to Ancient Aptera is included in the excursion price. Under-18s, and other visitors eligible under Greek Ministry of Culture rules, enter free of charge.",
+      "approvedBy": "owner",
+      "approvedOn": "2026-10-30",
+      "reason": "Standard adult admission is included in the approved EUR 169 seat price."
+    }
+  ]
 }

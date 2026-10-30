@@ -89,13 +89,15 @@ export function departureRows(booking: BookingRow, audience: "customer" | "ops")
       label: "Vehicle status",
       value: `6-seat minivan ${departure.supplier.vehicles.minivan6}; 10-seat Sprinter ${departure.supplier.vehicles.sprinter10}; online cap ${departureCapacity(departure)}${
         confirmation
-          ? ` (${confirmation.flexible ? "one flexible vehicle, " : ""}${confirmation.source}; written reference ${confirmation.writtenReference ?? "PENDING"})`
+          ? ` (${confirmation.flexible ? "one flexible vehicle, " : ""}${confirmation.source}; written reference ${confirmation.writtenReference ?? "PENDING"}${
+              !confirmation.writtenReference && confirmation.writtenCopyStatus ? ", owner states received, copy to be filed" : ""
+            })`
           : ""
       }`,
     });
     rows.push({
       label: "Guide status",
-      value: `${departure.supplier.guide}${departure.supplier.guideReservationVerified ? "" : " (date coverage unverified)"}`,
+      value: departure.supplier.guideReservationVerified ? "written coverage confirmed" : `${departure.supplier.guide} (no written coverage for this date)`,
     });
   }
   if (audience === "ops" && booking.supplier_reference) rows.push({ label: "Supplier reference", value: booking.supplier_reference });
@@ -158,6 +160,7 @@ export async function enqueuePostPaymentNotifications(env: NotifyEnv, booking: B
     const guests = guestsFromBooking(booking);
     const cruise = cruiseFromBooking(booking);
 
+    const commercials = findChaniaTour(booking.product_id)?.commercials;
     const customer = requestedCustomerEmail({
       reference: booking.booking_reference,
       product,
@@ -167,6 +170,9 @@ export async function enqueuePostPaymentNotifications(env: NotifyEnv, booking: B
       customerName: enteredCustomerName(booking),
       brand: destinationBrand,
       extraRows: [...departureRows(booking, "customer"), ...paymentRows(booking, env)],
+      departureTerms: commercials
+        ? { minimumPassengers: commercials.minimumPaidSeats, decisionHoursBeforeArrival: commercials.operateDecisionHours }
+        : undefined,
     });
     const insertedCustomer = await enqueueEmailOutbox(env, {
       bookingReference: booking.booking_reference,

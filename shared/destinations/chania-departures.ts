@@ -1,6 +1,7 @@
 import type {
   DepartureConfig,
   GuideStatus,
+  ReleaseGate,
   ScheduleCrossCheck,
   VehicleAvailability,
   VehicleConfirmationRecord,
@@ -11,13 +12,15 @@ import type {
  *
  * Ancient Aptera: the 16 "Tier 1" dates from the 2026 Chania 2027 analysis. The owner relayed the local
  * partner's confirmation (2026-10-30) of a 10-seat vehicle on exactly these 16 dates, changeable down to
- * the 6-seat minivan as bookings require, so all 16 are listed. The written copy and the partner's
- * reference are still to be filed. Guides stay "reserved" with the date coverage unverified, so no
- * Aptera departure is operationally confirmed or sellable yet.
+ * the 6-seat minivan as bookings require, so all 16 are listed. The owner states the partner's written
+ * email confirmation was received; the copy and its reference are still to be filed. Guides stay
+ * "reserved" until written guide coverage is confirmed per date (APTERA_GUIDE_COVERAGE), and the
+ * release gate keeps every Aptera date unsellable until all 16 dates are covered.
  * Agia Triada and Falassarna dates come from the 2027 three-tour analysis (one tour per date in the
  * base plan); no vehicle size or guide is confirmed for them and none is approved for sale.
  *
- * Port times are cross-checked against src/data/imported-schedules/chania.json without rewriting it.
+ * Port times are cross-checked against src/data/imported-schedules/chania.json. Five Princess rows in that
+ * file were corrected on 2026-10-30 after verification (docs/schedule-corrections.md).
  */
 
 const NO_VEHICLE_CONFIRMED: VehicleAvailability = {
@@ -59,6 +62,7 @@ type SupplierInput = {
   notes: readonly string[];
   vehicles?: VehicleAvailability;
   vehicleConfirmation?: VehicleConfirmationRecord;
+  guideReservationVerified?: boolean;
 };
 
 function departure(prefix: string, row: Row, supplier: SupplierInput, timesSource: string): DepartureConfig {
@@ -77,7 +81,7 @@ function departure(prefix: string, row: Row, supplier: SupplierInput, timesSourc
       ...(supplier.vehicleConfirmation ? { vehicleConfirmation: supplier.vehicleConfirmation } : {}),
       guide: supplier.guide,
       guidesReserved: supplier.guidesReserved,
-      guideReservationVerified: false,
+      guideReservationVerified: supplier.guideReservationVerified ?? false,
       supplierReference: supplier.vehicleConfirmation?.writtenReference ?? null,
       notes: supplier.vehicleConfirmation
         ? supplier.notes
@@ -98,12 +102,24 @@ export const APTERA_VEHICLE_CONFIRMATION: VehicleConfirmationRecord = {
   confirmedOn: "2026-10-30",
   writtenReference: null,
   writtenCopyFiled: false,
+  writtenCopyStatus: "Owner states the supplier's written email confirmation for all 16 dates was received; copy to be filed.",
 };
+
+/**
+ * Written guide coverage per Aptera date: set `confirmed` (and the supplier's written reference) only when
+ * the supplier confirms in writing that a licensed guide covers that exact date. Named guides are not needed.
+ */
+export const APTERA_GUIDE_COVERAGE: Readonly<Record<string, { confirmed: boolean; writtenReference: string | null }>> = Object.fromEntries(
+  [
+    "2027-05-06", "2027-05-12", "2027-05-19", "2027-06-02", "2027-06-11", "2027-06-14", "2027-07-09", "2027-07-23",
+    "2027-08-05", "2027-08-30", "2027-09-03", "2027-09-15", "2027-09-23", "2027-10-06", "2027-10-15", "2027-10-21",
+  ].map((date) => [date, { confirmed: false, writtenReference: null }]),
+);
 
 const APTERA_CONFIRMED_VEHICLES: VehicleAvailability = { minivan6: "confirmed", sprinter10: "confirmed", sprinter19: "manual_only" };
 
 const VEHICLE_NOTE =
-  "Supplier confirmed (relayed by the owner, 2026-10-30) a 10-seat vehicle for this date, changeable up or down in size to fit bookings: 1–6 seats on the 6-seat minivan, 7–10 on the 10-seat Sprinter. One vehicle only. Written copy and supplier reference to be filed.";
+  "Supplier confirmed (relayed by the owner, 2026-10-30) a 10-seat vehicle for this date, changeable up or down in size to fit bookings: 1–6 seats on the 6-seat minivan, 7–10 on the 10-seat Sprinter. One vehicle only. Owner states the written email confirmation was received; copy and reference to be filed.";
 
 function tier1(
   date: string,
@@ -123,9 +139,18 @@ function tier1(
       notes: [VEHICLE_NOTE, GUIDE_NOTE],
       vehicles: APTERA_CONFIRMED_VEHICLES,
       vehicleConfirmation: APTERA_VEHICLE_CONFIRMATION,
+      guideReservationVerified: APTERA_GUIDE_COVERAGE[date]?.confirmed === true,
     },
     "Tier 1 supplier list (Chania 2027 analysis, cruisetimetables.com scrape 2026-08-09); re-checked against the raw source and the owner's confirmed list 2026-10-30",
   );
+}
+
+/** A site schedule row corrected on 2026-10-30 after verification (docs/schedule-corrections.md). */
+function siteCorrected(previousArrival: string, previousDeparture: string): ScheduleCrossCheck {
+  return {
+    status: "match",
+    note: `Site schedule file corrected 2026-10-30 (was ${previousArrival}–${previousDeparture}); verified against the raw cruisetimetables.com pages and independent itineraries (docs/schedule-corrections.md).`,
+  };
 }
 
 const EXPLORER_SPELLING: ScheduleCrossCheck = {
@@ -133,19 +158,14 @@ const EXPLORER_SPELLING: ScheduleCrossCheck = {
   note: "Times match; the site schedule file and the raw source spell the ship 'Explorer Of The Seas'.",
 };
 
-export const APTERA_DEPARTURES_2027: readonly DepartureConfig[] = [
+const APTERA_ROWS_2027: readonly DepartureConfig[] = [
   tier1("2027-05-06", "Celebrity Ascent", "celebrity-ascent", "Celebrity Cruises", "09:00", "18:00"),
   tier1("2027-05-12", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00"),
   tier1("2027-05-19", "Enchanted Princess", "enchanted-princess", "Princess Cruises", "07:00", "17:00"),
   tier1("2027-06-02", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00"),
   tier1("2027-06-11", "Explorer of the Seas", "explorer-of-the-seas", "Royal Caribbean Cruises", "08:00", "17:00", EXPLORER_SPELLING),
   tier1("2027-06-14", "Resilient Lady", "resilient-lady", "Virgin Voyages", "08:00", "18:00"),
-  tier1("2027-07-09", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00", {
-    status: "mismatch",
-    siteArrival: "07:00",
-    siteDeparture: "18:00",
-    note: "Known schedule defect: the site file carries 07:00–18:00; the raw cruisetimetables.com page (2027-07 offset 000), the Tier 1 list and the owner's supplier-confirmed list all say 08:00–18:00. Planned on 08:00; the published file is not changed. Re-verify with Princess before launch.",
-  }),
+  tier1("2027-07-09", "Sun Princess", "sun-princess", "Princess Cruises", "08:00", "18:00", siteCorrected("07:00", "18:00")),
   tier1("2027-07-23", "Scarlet Lady", "scarlet-lady", "Virgin Voyages", "09:00", "18:00"),
   tier1("2027-08-05", "Sun Princess", "sun-princess", "Princess Cruises", "07:00", "17:00"),
   tier1("2027-08-30", "Enchanted Princess", "enchanted-princess", "Princess Cruises", "07:00", "16:00", {
@@ -159,6 +179,19 @@ export const APTERA_DEPARTURES_2027: readonly DepartureConfig[] = [
   tier1("2027-10-15", "Sky Princess", "sky-princess", "Princess Cruises", "08:00", "17:00"),
   tier1("2027-10-21", "Explorer of the Seas", "explorer-of-the-seas", "Royal Caribbean Cruises", "08:00", "17:00", EXPLORER_SPELLING),
 ];
+
+const APTERA_COVERED_DATES = APTERA_ROWS_2027.filter((d) => d.supplier.guideReservationVerified).length;
+
+/** No Aptera date sells until written guide coverage is confirmed for all 16. */
+export const APTERA_GUIDE_RELEASE_GATE: ReleaseGate = {
+  id: "aptera-2027-written-guide-coverage",
+  open: APTERA_COVERED_DATES === APTERA_ROWS_2027.length,
+  requirement: "Written guide coverage confirmed for all 16 Aptera 2027 dates",
+  coveredDates: APTERA_COVERED_DATES,
+  requiredDates: APTERA_ROWS_2027.length,
+};
+
+export const APTERA_DEPARTURES_2027: readonly DepartureConfig[] = APTERA_ROWS_2027.map((d) => ({ ...d, releaseGate: APTERA_GUIDE_RELEASE_GATE }));
 
 const THREE_TOUR_SOURCE = "Chania 2027 three-tour analysis (cruisetimetables.com raw pages, 2026-10)";
 
@@ -187,14 +220,6 @@ function falassarna(row: Row): DepartureConfig {
   );
 }
 
-function siteMismatch(siteArrival: string, siteDeparture: string): ScheduleCrossCheck {
-  return {
-    status: "mismatch",
-    siteArrival,
-    siteDeparture,
-    note: `Site schedule file carries ${siteArrival}–${siteDeparture}; the raw cruise-line source used here differs. Re-verify before launch.`,
-  };
-}
 
 /** Eight Tuesdays (Ancient Aptera is closed on Tuesdays), spread June–October. */
 export const AGIA_TRIADA_DEPARTURES_2027: readonly DepartureConfig[] = [
@@ -222,11 +247,11 @@ export const AGIA_TRIADA_DEPARTURES_2027: readonly DepartureConfig[] = [
 
 /** Seven long calls (≥9.5h) that fit the 6h40 provisional duration with the conservative return buffer. */
 export const FALASSARNA_DEPARTURES_2027: readonly DepartureConfig[] = [
-  falassarna({ date: "2027-06-06", shipName: "Enchanted Princess", shipSlug: "enchanted-princess", cruiseLine: "Princess Cruises", portArrival: "08:00", portDeparture: "18:00", scheduleCrossCheck: siteMismatch("07:00", "17:00") }),
+  falassarna({ date: "2027-06-06", shipName: "Enchanted Princess", shipSlug: "enchanted-princess", cruiseLine: "Princess Cruises", portArrival: "08:00", portDeparture: "18:00", scheduleCrossCheck: siteCorrected("07:00", "17:00") }),
   falassarna({ date: "2027-06-08", shipName: "Scarlet Lady", shipSlug: "scarlet-lady", cruiseLine: "Virgin Voyages", portArrival: "08:30", portDeparture: "18:00" }),
-  falassarna({ date: "2027-07-03", shipName: "Sun Princess", shipSlug: "sun-princess", cruiseLine: "Princess Cruises", portArrival: "08:00", portDeparture: "18:00", scheduleCrossCheck: siteMismatch("07:00", "18:00") }),
-  falassarna({ date: "2027-08-25", shipName: "Sun Princess", shipSlug: "sun-princess", cruiseLine: "Princess Cruises", portArrival: "08:00", portDeparture: "18:00", scheduleCrossCheck: siteMismatch("07:00", "17:00") }),
-  falassarna({ date: "2027-09-06", shipName: "Enchanted Princess", shipSlug: "enchanted-princess", cruiseLine: "Princess Cruises", portArrival: "07:00", portDeparture: "17:00", scheduleCrossCheck: siteMismatch("07:00", "16:00") }),
+  falassarna({ date: "2027-07-03", shipName: "Sun Princess", shipSlug: "sun-princess", cruiseLine: "Princess Cruises", portArrival: "08:00", portDeparture: "18:00", scheduleCrossCheck: siteCorrected("07:00", "18:00") }),
+  falassarna({ date: "2027-08-25", shipName: "Sun Princess", shipSlug: "sun-princess", cruiseLine: "Princess Cruises", portArrival: "08:00", portDeparture: "18:00", scheduleCrossCheck: siteCorrected("07:00", "17:00") }),
+  falassarna({ date: "2027-09-06", shipName: "Enchanted Princess", shipSlug: "enchanted-princess", cruiseLine: "Princess Cruises", portArrival: "07:00", portDeparture: "17:00", scheduleCrossCheck: siteCorrected("07:00", "16:00") }),
   falassarna({ date: "2027-09-14", shipName: "Scarlet Lady", shipSlug: "scarlet-lady", cruiseLine: "Virgin Voyages", portArrival: "08:00", portDeparture: "18:00" }),
   falassarna({ date: "2027-09-21", shipName: "Scarlet Lady", shipSlug: "scarlet-lady", cruiseLine: "Virgin Voyages", portArrival: "08:00", portDeparture: "18:00" }),
 ];

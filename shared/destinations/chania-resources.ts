@@ -63,8 +63,8 @@ const TEST_POOLS: Readonly<Record<string, ResourcePool>> = {
 /**
  * Confirmed 2027 pools by date. Only the 16 Ancient Aptera dates have a confirmed vehicle: one flexible
  * vehicle (counted once via maxVehicles; 6-seat minivan or 10-seat Sprinter as bookings need).
- * Guides stay at zero: the "two reserved licensed guides" are not yet matched to any date, so no
- * departure can claim a guide (and none can take seats) until that is verified per date.
+ * A date gets one licensed guide only once written guide coverage is confirmed for it
+ * (APTERA_GUIDE_COVERAGE); until then no departure can claim a guide or take seats.
  */
 export const CHANIA_RESOURCE_POOLS_2027: Readonly<Record<string, ResourcePool>> = Object.fromEntries(
   APTERA_DEPARTURES_2027.filter((d) => d.supplier.vehicleConfirmation?.status === "supplier_confirmed").map((d) => [
@@ -74,10 +74,12 @@ export const CHANIA_RESOURCE_POOLS_2027: Readonly<Record<string, ResourcePool>> 
       minivan6: 1,
       sprinter10: 1,
       maxVehicles: 1,
-      licensedGuides: 0,
+      licensedGuides: d.supplier.guideReservationVerified ? 1 : 0,
       englishGuides: 0,
       verified: true,
-      source: `${d.supplier.vehicleConfirmation!.source}: one flexible 10-seat vehicle; guides not confirmed for this date`,
+      source: `${d.supplier.vehicleConfirmation!.source}: one flexible 10-seat vehicle; ${
+        d.supplier.guideReservationVerified ? "one licensed guide (written coverage confirmed)" : "guide coverage not confirmed in writing for this date"
+      }`,
     },
   ]),
 );

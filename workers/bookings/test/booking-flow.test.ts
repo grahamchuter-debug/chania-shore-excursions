@@ -21,7 +21,7 @@ import {
 import { CHANIA_RESOURCE_POOLS_2027, SUPPLIER_STATED_POTENTIAL, poolSeatCap, resourcePoolFor } from "../../../shared/destinations/chania-resources";
 import { CHANIA_TOURS } from "../../../shared/destinations/chania-tours";
 import { departureCapacity, departureSaleBlock, returnBufferMinutes, weekdayOf } from "../../../shared/world-booking/departures";
-import { CHANNEL_APPROVALS, CHANNEL_RULES, allExposures, channelExposure, warningHoursFor, type ChannelId, type ChannelRules } from "../src/channels";
+import { CHANNEL_APPROVALS, CHANNEL_ENABLED, CHANNEL_RULES, allExposures, channelExposure, warningHoursFor, type ChannelId, type ChannelRules } from "../src/channels";
 import { productDepartureCostCents, supplierCosts } from "../src/vehicles";
 import { departureRows, paymentRows } from "../src/notify";
 import { operationalStatus, scheduleNote } from "../src/routes/admin";
@@ -336,9 +336,10 @@ describe("checkout: departure rules", () => {
     expect(res.json.code).toBe("UNKNOWN_DEPARTURE");
   });
 
-  it("refuses unapproved prices without the staging override", async () => {
+  it("sells the owner-approved Aptera price without the staging override", async () => {
     const res = await checkout(body(), makeEnv({ STAGING_ALLOW_UNAPPROVED_PRICE: "false" }));
-    expect(res.json.code).toBe("PRICE_NOT_APPROVED");
+    expect(res.status).toBe(200);
+    expect(res.json.sessionId).toBeTruthy();
   });
 
   it("never takes live payments from this branch", async () => {
@@ -663,7 +664,7 @@ describe("availability endpoint", () => {
     const core = APTERA_DEPARTURES_2027.find((d) => d.planStatus === "core")!;
     const real = res.json.departures.find((d: Json) => d.id === core.id);
     expect(real).toMatchObject({ status: "not_open", blockCode: "GUIDE_NOT_CONFIRMED", seatsRemaining: null, seatCap: 0 });
-    expect(res.json.pricing).toMatchObject({ adult: 169, child: 169, infant: 169, proposedNotApproved: true });
+    expect(res.json.pricing).toMatchObject({ adult: 169, child: 169, infant: 169, proposedNotApproved: false });
     expect(res.json.inclusions).toMatchObject({ admissionAcknowledgement: null });
     expect(res.json.inclusions.summary).toMatch(/admission is included/i);
     expect(res.json.maxSeatsPerBooking).toBe(10);
@@ -671,9 +672,9 @@ describe("availability endpoint", () => {
     expect(res.json.departures.find((d: Json) => d.id === SPRINTER).seatCap).toBe(10);
   });
 
-  it("hides prices and TEST departures when the staging overrides are off", async () => {
+  it("shows the approved price but hides TEST departures when the staging overrides are off", async () => {
     const res = await call("GET", `/api/bookings/availability?productId=${PRODUCT}`, undefined, {}, makeEnv({ STAGING_ALLOW_UNAPPROVED_PRICE: "false", STAGING_TEST_DEPARTURES: "disabled" }));
-    expect(res.json.pricing).toBeNull();
+    expect(res.json.pricing).toMatchObject({ adult: 169, proposedNotApproved: false });
     expect(res.json.departures.some((d: Json) => d.testOnly)).toBe(false);
     // All 16 supplier-confirmed vehicle dates are listed, none open for booking.
     expect(res.json.departures.map((d: Json) => d.id)).toEqual(APTERA_DEPARTURES_2027.map((d) => d.id));
@@ -743,8 +744,27 @@ describe("2027 departure configuration", () => {
     }
   });
 
-  it("keeps the price unapproved until the owner signs off", () => {
-    expect(APTERA_COMMERCIALS.priceApproval.approved).toBe(false);
+  it("records the owner's price approval for Aptera only", () => {
+    expect(APTERA_COMMERCIALS.priceApproval).toMatchObject({ approved: true, approvedBy: "owner", approvedAt: "2026-10-30" });
+    expect(AGIA_TRIADA_COMMERCIALS.priceApproval.approved).toBe(false);
+    expect(FALASSARNA_COMMERCIALS.priceApproval.approved).toBe(false);
+  });
+
+  it("keeps every date closed until written guide coverage is confirmed for all 16", () => {
+    const now = new Date("2027-01-01T00:00:00Z");
+    for (const d of APTERA_DEPARTURES_2027) {
+      expect(d.releaseGate).toMatchObject({ open: false, coveredDates: 0, requiredDates: 16 });
+    }
+    const covered = (d: (typeof APTERA_DEPARTURES_2027)[number], gateOpen: boolean) => ({
+      ...d,
+      supplier: { ...d.supplier, guideReservationVerified: true },
+      releaseGate: { ...d.releaseGate!, open: gateOpen, coveredDates: gateOpen ? 16 : 1 },
+    });
+    const first = APTERA_DEPARTURES_2027[0];
+    // One date covered in writing is not enough: the gate needs all 16.
+    expect(departureSaleBlock({ departure: covered(first, false), commercials: APTERA_COMMERCIALS, runtime: "live", now })?.code).toBe("RELEASE_GATE_CLOSED");
+    // All 16 covered: the guide and gate checks pass; only the per-date sale approval still blocks.
+    expect(departureSaleBlock({ departure: covered(first, true), commercials: APTERA_COMMERCIALS, runtime: "live", now })?.code).toBe("NOT_APPROVED_FOR_SALE");
   });
 
   it("records the flexible vehicle as supplier confirmed and the guide as reserved with date coverage unverified", () => {
@@ -761,14 +781,18 @@ describe("2027 departure configuration", () => {
       expect(d.supplier.guideReservationVerified).toBe(false);
       expect(departureCapacity(d)).toBe(10);
       const pool = resourcePoolFor(d);
-      expect(pool).toMatchObject({ key: d.date, minivan6: 1, sprinter10: 1, maxVehicles: 1, licensedGuides: 0, verified: true });
+      expect(pool).toMatchObject({ key: d.date, minivan6: 1, sprinter10: 1, maxVehicles: 1, verified: true });
+      expect(pool.licensedGuides).toBe(d.supplier.guideReservationVerified ? 1 : 0);
+      expect(pool.licensedGuides).toBe(0);
       expect(poolSeatCap(pool, { kind: "licensed", fromSeats: 1 })).toBe(0);
     }
   });
 
-  it("flags the 9 July site-file mismatch and the shortest call without rewriting the schedule", () => {
+  it("records the corrected 9 July site-file row and the shortest call", () => {
     const jul9 = APTERA_DEPARTURES_2027.find((d) => d.date === "2027-07-09")!;
-    expect(jul9.scheduleCrossCheck).toMatchObject({ status: "mismatch", siteArrival: "07:00" });
+    expect(jul9.scheduleCrossCheck).toMatchObject({ status: "match" });
+    expect(jul9.scheduleCrossCheck.note).toMatch(/corrected 2026-10-30 \(was 07:00–18:00\)/);
+    expect(APTERA_DEPARTURES_2027.every((d) => d.scheduleCrossCheck.status === "match")).toBe(true);
     expect(jul9.portArrival).toBe("08:00");
     const aug30 = APTERA_DEPARTURES_2027.find((d) => d.date === "2027-08-30")!;
     expect(returnBufferMinutes(aug30, APTERA_COMMERCIALS.tourDurationMinutes!)).toBe(75);
@@ -1264,19 +1288,25 @@ describe("channel exposure gates (gate only, no integration)", () => {
     expect(CHANNEL_APPROVALS.viator.termsApproved).toBe(false);
   });
 
-  it("gates GetYourGuide on the minimum being secured or the cancellation terms being approved", () => {
+  it("hard-disables Viator and GetYourGuide (direct bookings only), even with verified rules and approvals", () => {
+    expect(CHANNEL_ENABLED).toEqual({ direct: true, viator: false, getyourguide: false });
     const rules = allVerified();
-    expect(channelExposure("getyourguide", { ...open, paidSeats: 3 }, { rules }).exposed).toBe(false);
-    expect(channelExposure("getyourguide", { ...open, paidSeats: 4 }, { rules }).exposed).toBe(true);
-    const approvals = { ...CHANNEL_APPROVALS, getyourguide: { ...CHANNEL_APPROVALS.getyourguide, cancellationTermsApproved: true } };
-    expect(channelExposure("getyourguide", { ...open, paidSeats: 0 }, { rules, approvals }).exposed).toBe(true);
+    const approvals: typeof CHANNEL_APPROVALS = {
+      getyourguide: { cancellationTermsApproved: true, approvedBy: "x", approvedAt: "x" },
+      viator: { termsApproved: true, approvedBy: "x", approvedAt: "x" },
+    };
+    for (const channel of ["viator", "getyourguide"] as const) {
+      const e = channelExposure(channel, { ...open, paidSeats: 10 }, { rules, approvals });
+      expect(e.exposed).toBe(false);
+      expect(e.reasons.join(" ")).toMatch(/disabled by the owner/);
+    }
+    expect(channelExposure("direct", open, { rules, approvals }).exposed).toBe(true);
   });
 
-  it("keeps Viator blocked until its terms are approved, and blocks any channel on a non-sellable departure", () => {
+  it("still applies the GetYourGuide minimum and Viator approval rules behind the owner disable", () => {
     const rules = allVerified();
-    expect(channelExposure("viator", open, { rules }).exposed).toBe(false);
-    const approvals = { ...CHANNEL_APPROVALS, viator: { ...CHANNEL_APPROVALS.viator, termsApproved: true } };
-    expect(channelExposure("viator", open, { rules, approvals }).exposed).toBe(true);
+    expect(channelExposure("getyourguide", { ...open, paidSeats: 3 }, { rules }).reasons.join(" ")).toMatch(/minimum not secured/);
+    expect(channelExposure("viator", open, { rules }).reasons.join(" ")).toMatch(/Viator terms not approved/);
     const blocked = channelExposure("direct", { ...open, saleBlock: { code: "VEHICLE_NOT_CONFIRMED", message: "x" } });
     expect(blocked.exposed).toBe(false);
   });
@@ -1403,23 +1433,23 @@ describe("supplier-confirmed flexible vehicle (the 16 Aptera dates)", () => {
     expect(customer.Included).toMatch(/Aptera admission is included/);
     expect(customer["Vehicle status"]).toBeUndefined();
     const ops = Object.fromEntries(departureRows(row, "ops").map((r) => [r.label, r.value]));
-    expect(ops["Vehicle status"]).toMatch(/one flexible vehicle, owner-relayed supplier confirmation 2026-10-30; written reference PENDING/);
-    expect(ops["Guide status"]).toBe("reserved (date coverage unverified)");
+    expect(ops["Vehicle status"]).toMatch(/one flexible vehicle, owner-relayed supplier confirmation 2026-10-30; written reference PENDING, owner states received, copy to be filed/);
+    expect(ops["Guide status"]).toBe("reserved (no written coverage for this date)");
   });
 });
 
 describe("admin operational status for the 16 Aptera dates", () => {
-  it("shows vehicle supplier-confirmed (flexible, written reference pending) and guide pending on every date", () => {
+  it("shows vehicle supplier-confirmed (copy to be filed), guide pending and the closed release gate on every date", () => {
     for (const d of APTERA_DEPARTURES_2027) {
       expect(operationalStatus(d)).toBe(
-        "vehicle SUPPLIER CONFIRMED (flexible), written ref pending · guide PENDING (reserved, date coverage unverified)",
+        "vehicle SUPPLIER CONFIRMED (flexible), written ref pending (owner states received; copy to be filed) · guide PENDING (reserved, no written coverage for this date) · release gate CLOSED (0/16 dates with written guide coverage)",
       );
     }
   });
 
-  it("flags the 9 July schedule mismatch and leaves Agia Triada / Falassarna without a vehicle confirmation", () => {
+  it("notes the corrected 9 July schedule row and leaves Agia Triada / Falassarna without a vehicle confirmation", () => {
     const jul9 = APTERA_DEPARTURES_2027.find((d) => d.date === "2027-07-09")!;
-    expect(scheduleNote(jul9)).toMatch(/^MISMATCH: site file 07:00–18:00; planned 08:00–18:00/);
+    expect(scheduleNote(jul9)).toMatch(/^Site schedule file corrected 2026-10-30 \(was 07:00–18:00\)/);
     for (const d of [...AGIA_TRIADA_DEPARTURES_2027, ...FALASSARNA_DEPARTURES_2027]) {
       expect(operationalStatus(d)).toMatch(/^vehicle NOT confirmed/);
     }

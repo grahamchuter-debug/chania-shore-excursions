@@ -6,6 +6,9 @@ const RETURN_NOTE =
   "We plan the return around your ship's published all-aboard time but cannot guarantee it against delays; your cruise line's all-aboard time always applies.";
 const MINIMUM_NOTE =
   "Each departure needs at least 4 paying passengers. You pay when you book and your place is provisional until we confirm it; if we cancel for any reason, you get a full refund.";
+const APTERA_MINIMUM_NOTE =
+  "Each departure needs at least 4 paying passengers. We'll confirm whether your departure runs no later than 72 hours before your ship's arrival. If we cancel because too few passengers have booked, or for any other reason, you get a full refund. You pay when you book, and your place is provisional until we confirm it.";
+const DIRECT_NOTE = "Sold only directly by Wow A Tour, here on this website.";
 const SEATS_NOTE = "Small group, maximum 10 passengers. Everyone takes a seat, including infants; child seats are free when you give children's ages when booking.";
 
 /** Key facts per product. Timings are the local partner's typical plan, never a guarantee. */
@@ -14,9 +17,10 @@ const MODULE_POINTS: Record<string, readonly string[]> = {
     "Departs Souda Cruise Port on selected 2027 cruise dates. Our local partner's typical plan, about 5 hours in all: 15–20 minutes' drive to Ancient Aptera, a guided visit of about 90 minutes, 20–25 minutes on to Chania Old Town, a guided walk of about 2 hours, then about 15 minutes back to the port. Timings vary with traffic and on the day.",
     "Licensed English-speaking guide.",
     SEATS_NOTE,
-    "Adult Ancient Aptera admission is included in the price; under-18s enter free under Ministry of Culture rules. The site is closed on Tuesdays.",
+    "€169 per seat, with standard adult admission to Ancient Aptera included. Under-18s, and other visitors eligible under Ministry of Culture rules, enter free. The site is closed on Tuesdays.",
     RETURN_NOTE,
-    MINIMUM_NOTE,
+    APTERA_MINIMUM_NOTE,
+    DIRECT_NOTE,
   ],
   [AGIA_TRIADA_BOOKING.productId]: [
     "Runs on selected 2027 Tuesdays (when Ancient Aptera is closed) from Souda Cruise Port. This bookable small-group version is guided throughout and adds the Prophet Elias viewpoint.",

@@ -385,7 +385,9 @@ function money(cents: number | null): string {
 export function operationalStatus(departure: DepartureConfig): string {
   const s = departure.supplier;
   const vehicle = s.vehicleConfirmation
-    ? `vehicle SUPPLIER CONFIRMED${s.vehicleConfirmation.flexible ? " (flexible)" : ""}, written ref ${s.vehicleConfirmation.writtenReference ?? "pending"}`
+    ? `vehicle SUPPLIER CONFIRMED${s.vehicleConfirmation.flexible ? " (flexible)" : ""}, written ref ${
+        s.vehicleConfirmation.writtenReference ?? (s.vehicleConfirmation.writtenCopyStatus ? "pending (owner states received; copy to be filed)" : "pending")
+      }`
     : departureCapacity(departure) > 0
       ? "vehicle confirmed"
       : "vehicle NOT confirmed";
@@ -394,8 +396,13 @@ export function operationalStatus(departure: DepartureConfig): string {
       ? "no guide needed below the threshold"
       : s.guide === "confirmed" && s.guideReservationVerified
         ? "guide confirmed"
-        : `guide PENDING (${s.guide}${s.guideReservationVerified ? "" : ", date coverage unverified"})`;
-  return `${vehicle} · ${guide}`;
+        : s.guideReservationVerified
+          ? "written guide coverage confirmed"
+          : `guide PENDING (${s.guide}, no written coverage for this date)`;
+  const gate = departure.releaseGate
+    ? ` · release gate ${departure.releaseGate.open ? "OPEN" : "CLOSED"} (${departure.releaseGate.coveredDates}/${departure.releaseGate.requiredDates} dates with written guide coverage)`
+    : "";
+  return `${vehicle} · ${guide}${gate}`;
 }
 
 export function scheduleNote(departure: DepartureConfig): string | null {
