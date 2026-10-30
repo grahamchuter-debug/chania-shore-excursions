@@ -1,4 +1,5 @@
-import { AGIA_TRIADA_BOOKING, APTERA_BOOKING, FALASSARNA_BOOKING, type BookingProductRef } from "@/lib/booking-runtime";
+import { AGIA_TRIADA_BOOKING, APTERA_BOOKING, FALASSARNA_BOOKING } from "@/lib/booking-products";
+import type { BookingProductRef } from "@/lib/booking-runtime";
 import { AttributedLink } from "@/components/booking/AttributedLink";
 
 const RETURN_NOTE =

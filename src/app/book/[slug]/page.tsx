@@ -5,7 +5,8 @@ import { BookingEngine } from "@/components/booking/BookingEngine";
 import { ScrollToTopOnEnter } from "@/components/booking/ScrollToTopOnEnter";
 import { buildMetadata } from "@/lib/seo";
 import { enquiryHref } from "@/lib/enquiry";
-import { BOOKING_SLUGS, bookingEnabled, bookingProductBySlug } from "@/lib/booking-runtime";
+import { BOOKING_SLUGS, bookingProductBySlug } from "@/lib/booking-products";
+import { bookingEnabled } from "@/lib/booking-runtime";
 
 export function generateStaticParams() {
   return BOOKING_SLUGS.map((slug) => ({ slug }));

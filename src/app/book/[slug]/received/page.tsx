@@ -3,7 +3,8 @@ import { notFound } from "next/navigation";
 import { PageHero } from "@/components/PageHero";
 import { BookingReceived } from "@/components/booking/BookingReceived";
 import { buildMetadata } from "@/lib/seo";
-import { BOOKING_SLUGS, bookingEnabled, bookingProductBySlug } from "@/lib/booking-runtime";
+import { BOOKING_SLUGS, bookingProductBySlug } from "@/lib/booking-products";
+import { bookingEnabled } from "@/lib/booking-runtime";
 
 export function generateStaticParams() {
   return BOOKING_SLUGS.map((slug) => ({ slug }));

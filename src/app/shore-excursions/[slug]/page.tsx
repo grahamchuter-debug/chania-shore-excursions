@@ -13,7 +13,8 @@ import { resolveRelatedGuide } from "@/lib/related-guides";
 import { enquiryHref } from "@/lib/enquiry";
 import { EditorialBadges } from "@/components/EditorialBadges";
 import { getExcursionImage } from "@/lib/images";
-import { bookingEnabled, bookingProductForExcursion } from "@/lib/booking-runtime";
+import { bookingProductForExcursion } from "@/lib/booking-products";
+import { bookingEnabled } from "@/lib/booking-runtime";
 import { BookingModule, BookNowLink } from "@/components/booking/BookingModule";
 
 export function generateStaticParams() {
