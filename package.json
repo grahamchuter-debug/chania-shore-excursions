@@ -14,7 +14,10 @@
     "deploy": "bash scripts/safe-deploy.sh",
     "pages:deploy": "bash scripts/safe-deploy.sh",
     "optimize:images": "node scripts/optimize-images.mjs",
-    "prebuild": "node scripts/optimize-images.mjs"
+    "prebuild": "node scripts/optimize-images.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p workers/bookings/tsconfig.json",
+    "bookings:dev": "wrangler dev --config workers/bookings/wrangler.jsonc --port 8788",
+    "staging:deploy": "bash scripts/staging-deploy.sh"
   },
   "engines": {
     "node": ">=20"
@@ -23,9 +26,11 @@
     "jspdf": "^4.2.1",
     "next": "16.2.9",
     "react": "19.2.4",
-    "react-dom": "19.2.4"
+    "react-dom": "19.2.4",
+    "stripe": "^22.6.2"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260702.1",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",

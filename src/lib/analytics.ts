@@ -3,14 +3,25 @@ export const AnalyticsEvents = {
   enquiry_submitted: "enquiry_submitted",
   /** Placeholder for a future booking button; nothing on the site emits it yet. */
   booking_cta_click: "booking_cta_click",
+  /** Direct-booking funnel (only emitted when online booking is switched on for the build). */
+  book_tour_clicked: "book_tour_clicked",
+  check_availability_clicked: "check_availability_clicked",
+  checkout_started: "checkout_started",
+  /** Stripe reports the Checkout Session paid (browser return page). */
+  payment_succeeded: "payment_succeeded",
+  /** The booking was recorded after verified payment (request received; supplier confirmation follows by email). */
+  booking_confirmed: "booking_confirmed",
 } as const;
 
 export type AnalyticsEvent = (typeof AnalyticsEvents)[keyof typeof AnalyticsEvents];
 
-/** Only non-personal context: the excursion slug and the page path it happened on. */
+/** Only non-personal context: the excursion slug, the page path, and booking-funnel facts with no customer data. */
 export interface AnalyticsProps {
   productRef?: string;
   path?: string;
+  departureId?: string;
+  seats?: number;
+  status?: string;
 }
 
 export const ANALYTICS_DOM_EVENT = "wowatour:analytics";
@@ -27,7 +38,17 @@ export function trackEvent(event: AnalyticsEvent, props: AnalyticsProps = {}): v
   const detail: AnalyticsProps & { event: AnalyticsEvent } = { event };
   if (props.productRef) detail.productRef = props.productRef;
   if (props.path) detail.path = props.path;
+  if (props.departureId) detail.departureId = props.departureId;
+  if (typeof props.seats === "number") detail.seats = props.seats;
+  if (props.status) detail.status = props.status;
   window.dispatchEvent(new CustomEvent(ANALYTICS_DOM_EVENT, { detail }));
+}
+
+/** Booking-funnel events attached to links with `data-analytics="<event>"`. */
+const LINK_FUNNEL_EVENTS = new Set<AnalyticsEvent>([AnalyticsEvents.book_tour_clicked, AnalyticsEvents.check_availability_clicked]);
+
+export function funnelEventForLink(marker: string | null): AnalyticsEvent | null {
+  return marker && LINK_FUNNEL_EVENTS.has(marker as AnalyticsEvent) ? (marker as AnalyticsEvent) : null;
 }
 
 /** The event (and excursion) for a click on a link to `href`, or null when the link isn't tracked. */

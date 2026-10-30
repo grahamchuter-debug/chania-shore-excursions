@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ANALYTICS_DOM_EVENT, AnalyticsEvents, eventForLink, trackEvent } from "@/lib/analytics";
+import { ANALYTICS_DOM_EVENT, AnalyticsEvents, eventForLink, funnelEventForLink, trackEvent } from "@/lib/analytics";
 
 const ORIGIN = "https://chaniashoreexcursions.com";
 
@@ -38,5 +38,33 @@ describe("trackEvent", () => {
 
   it("does nothing during server rendering", () => {
     expect(() => trackEvent(AnalyticsEvents.enquiry_cta_click)).not.toThrow();
+  });
+});
+
+describe("booking funnel events", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("maps only the known link markers", () => {
+    expect(funnelEventForLink("book_tour_clicked")).toBe("book_tour_clicked");
+    expect(funnelEventForLink("check_availability_clicked")).toBe("check_availability_clicked");
+    expect(funnelEventForLink("booking_cta")).toBeNull();
+    expect(funnelEventForLink(null)).toBeNull();
+  });
+
+  it("carries departure, seats and status but nothing personal", () => {
+    const dispatched: CustomEvent[] = [];
+    vi.stubGlobal("window", { dispatchEvent: (e: CustomEvent) => dispatched.push(e) });
+    trackEvent(AnalyticsEvents.checkout_started, {
+      productRef: "ancient-aptera-chania-old-town",
+      departureId: "APT-2027-05-12",
+      seats: 3,
+      ...({ email: "x@example.com" } as object),
+    });
+    expect(dispatched[0].detail).toEqual({
+      event: "checkout_started",
+      productRef: "ancient-aptera-chania-old-town",
+      departureId: "APT-2027-05-12",
+      seats: 3,
+    });
   });
 });

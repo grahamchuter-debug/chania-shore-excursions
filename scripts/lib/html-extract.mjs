@@ -120,3 +120,37 @@ export function textDiff(a, b, maxRegions = 12) {
   flush();
   return regions.slice(0, maxRegions);
 }
+
+/**
+ * Removes every element carrying a data-booking-module attribute (with its whole subtree).
+ * Used only by `ranking-check --allow-booking-module` on staging builds, so the rest of a protected
+ * page can still be compared byte-for-byte against the baseline.
+ */
+export function stripBookingModules(html) {
+  let out = html;
+  let count = 0;
+  const opener = /<([a-zA-Z][a-zA-Z0-9]*)\b[^>]*\sdata-booking-module(?:="[^"]*")?[^>]*>/;
+  for (;;) {
+    const m = opener.exec(out);
+    if (!m) break;
+    const tag = m[1].toLowerCase();
+    const tagRe = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
+    tagRe.lastIndex = m.index + m[0].length;
+    let depth = 1;
+    let end = -1;
+    let t;
+    while ((t = tagRe.exec(out))) {
+      if (t[0].endsWith("/>")) continue;
+      depth += t[1] ? -1 : 1;
+      if (depth === 0) {
+        end = t.index + t[0].length;
+        break;
+      }
+    }
+    if (end < 0) throw new Error(`Unbalanced <${tag} data-booking-module> element`);
+    out = out.slice(0, m.index) + out.slice(end);
+    count += 1;
+  }
+  return { html: out, count };
+}
+

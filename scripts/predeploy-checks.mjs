@@ -6,13 +6,21 @@
  *   - every excursion page links its related guides and carries its slug on the enquiry link
  *   - the schedule hub ships no build-day Today & Tomorrow data
  *   - no Italian / IT contact details left in the schema
+ *   - online booking: /book/ pages are noindex and absent from the sitemap, no Product/Offer price
+ *     schema, no supplier name in the output; production builds additionally carry no booking UI,
+ *     no TEST departures and no staging API (launching booking requires an approved change here)
+ *
+ *   node scripts/predeploy-checks.mjs [outDir]                    production export (default)
+ *   node scripts/predeploy-checks.mjs [outDir] --target=staging   Pages preview build with booking in TEST mode
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { htmlRoutes } from "./lib/html-extract.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
-const OUT = process.argv[2] ?? join(ROOT, "out");
+const ARGS = process.argv.slice(2);
+const OUT = ARGS.find((a) => !a.startsWith("--")) ?? join(ROOT, "out");
+const STAGING = ARGS.includes("--target=staging");
 const PROD_ENDPOINT = "https://wowatour-enquiries.dark-violet-8d91.workers.dev/v1/enquiries";
 
 const results = [];
@@ -73,6 +81,35 @@ check(hub.includes('data-today-tomorrow="pending"') && !/Today&#x27;s Ships|Tomo
 // schema
 const italian = [...routes].filter(([, f]) => /Italian|"areaServed":"IT"/.test(readFileSync(f, "utf8"))).map(([r]) => r);
 check(italian.length === 0, `no Italian / areaServed IT in any page${italian.length ? `: ${italian.join(", ")}` : ""}`);
+
+// online booking
+const APTERA_HTML = read("shore-excursions/ancient-aptera-excursion/index.html");
+const bookRoutes = [...routes.keys()].filter((r) => r.startsWith("/book/"));
+for (const route of bookRoutes) {
+  const html = read(route.slice(1) + "index.html");
+  check(/<meta name="robots" content="noindex, nofollow"\/>/.test(html), `${route}: robots noindex, nofollow`);
+}
+const sitemap = existsSync(join(OUT, "sitemap.xml")) ? read("sitemap.xml") : "";
+check(sitemap.includes("<loc>") && !/<loc>[^<]*\/book\//.test(sitemap), "sitemap.xml: no /book/ URLs");
+const allHtml = [...routes.values()].map((f) => readFileSync(f, "utf8"));
+const priceSchema = allHtml.filter((h) => /"@type":"(Product|Offer|AggregateOffer)"/.test(h)).length;
+check(priceSchema === 0, "no Product / Offer schema with prices on any page");
+// Supplier names live only in a gitignored denylist (this repository is public).
+const DENYLIST = join(ROOT, "config/private/output-denylist.txt");
+const denied = existsSync(DENYLIST)
+  ? readFileSync(DENYLIST, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
+  : [];
+const commercialKeys = /supplierReferenceNotes|pendingCommercialRules|priceApproval/;
+const leaks = [...allHtml, js].some((h) => commercialKeys.test(h) || denied.some((term) => h.toLowerCase().includes(term.toLowerCase())));
+check(!leaks, `no supplier commercial notes${denied.length ? ` or denylisted supplier names (${denied.length})` : ""} in pages or client JS`);
+if (STAGING) {
+  check(APTERA_HTML.includes('data-booking-module="panel"') && APTERA_HTML.includes('data-booking-module="cta"'), "staging: Aptera page carries the booking panel and Book now link");
+  check(bookRoutes.includes("/book/ancient-aptera-chania-old-town/") && bookRoutes.includes("/book/ancient-aptera-chania-old-town/received/"), "staging: booking and received pages exported");
+} else {
+  check(allHtml.every((h) => !h.includes("data-booking-module")), "production: no booking UI on any page (booking runtime off)");
+  check(!/TEST-20\d\d-\d\d-\d\d/.test(js) && allHtml.every((h) => !/TEST-20\d\d-\d\d-\d\d/.test(h)), "production: no TEST departures in pages or client JS");
+  check(!/chania-bookings-staging|ALLOW_NON_PRODUCTION/.test(js), "production: client JS has no staging bookings API");
+}
 
 for (const r of results) console.log(`[${r.ok ? "PASS" : "FAIL"}] ${r.msg}`);
 const failed = results.filter((r) => !r.ok).length;

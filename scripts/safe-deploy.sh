@@ -31,12 +31,18 @@ branch="$(git rev-parse --abbrev-ref HEAD)"
 head="$(git rev-parse HEAD)"
 echo "branch $branch at $head"
 
+step "Booking runtime"
+runtime="${NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME:-off}"
+[[ "$runtime" != "test" ]] || fail "NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=test is a staging build; unset it for production"
+[[ -z "${ALLOW_NON_PRODUCTION_BOOKING_BUILD:-}" ]] || fail "ALLOW_NON_PRODUCTION_BOOKING_BUILD is set; unset it for production"
+echo "online booking runtime: $runtime"
+
 step "Install (npm ci)"
 npm ci --no-audit --no-fund
 
 step "Lint, typecheck, unit tests"
 npx eslint
-npx tsc --noEmit
+npm run typecheck
 npm test
 
 step "Build"

@@ -13,6 +13,8 @@ import { resolveRelatedGuide } from "@/lib/related-guides";
 import { enquiryHref } from "@/lib/enquiry";
 import { EditorialBadges } from "@/components/EditorialBadges";
 import { getExcursionImage } from "@/lib/images";
+import { APTERA_BOOKING, bookingEnabled } from "@/lib/booking-runtime";
+import { ApteraBookingModule, ApteraBookNowLink } from "@/components/booking/ApteraBookingModule";
 
 export function generateStaticParams() {
   return getAllExcursionSlugs().map((slug) => ({ slug }));
@@ -33,6 +35,7 @@ export default async function ExcursionDetailPage({ params }: { params: Promise<
   const related = e.relatedExcursionSlugs.map((s) => excursions.find((x) => x.slug === s)).filter(Boolean);
   const relatedGuides = (e.relatedGuideSlugs ?? []).map((s) => resolveRelatedGuide(s)).filter(Boolean);
   const isPremium = e.editorsChoice && e.whyWeRecommend;
+  const showBooking = bookingEnabled && slug === APTERA_BOOKING.excursionSlug;
 
   const breadcrumbs = [
     { name: "Home", path: "/" },
@@ -196,9 +199,12 @@ export default async function ExcursionDetailPage({ params }: { params: Promise<
             </ul>
           </div>
 
+          {showBooking && <ApteraBookingModule />}
+
           <div className="mt-10 flex flex-wrap gap-3">
             <Link href="/cruise-planner" className="btn-primary">Build my cruise plan</Link>
             <Link href={enquiryHref(slug)} className="btn-secondary">{e.availability === "available" ? "Enquire / book" : "Register interest"}</Link>
+            {showBooking && <ApteraBookNowLink />}
           </div>
 
           {relatedGuides.length > 0 && (

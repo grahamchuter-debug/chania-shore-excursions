@@ -1,0 +1,56 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // STAGING ONLY. There is deliberately no production environment in this file: a production
+  // Worker, D1 database and live Stripe configuration need separate owner approval.
+  "name": "chania-bookings-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-07",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "dev": {
+    "ip": "localhost",
+    "port": 8788,
+    "local_protocol": "http"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chania-bookings-staging",
+      "database_id": "3f725837-7886-46ca-969d-681a06c65b49",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "PAYMENTS_MODE": "test",
+    "BOOKINGS_ENABLED": "true",
+    "STAGING_TEST_DEPARTURES": "enabled",
+    "STAGING_ALLOW_UNAPPROVED_PRICE": "true",
+    "EMAIL_SENDING_ENABLED": "true",
+    "EMAIL_DELIVERY": "sink",
+    "EMAIL_RECIPIENT_ALLOWLIST": "info@wowatour.com",
+    "EMAIL_TEST_REDIRECT": "info@wowatour.com",
+    "OPS_ALERT_EMAIL": "info@wowatour.com",
+    "EMAIL_FROM": "bookings@notifications.wowatour.com",
+    "EMAIL_FROM_NAME": "Chania Shore Excursions (STAGING)",
+    "CORS_ALLOWED_ORIGINS": "http://localhost:3000,http://127.0.0.1:3000,https://aptera-booking-staging.chania-shore-excursions.pages.dev",
+    "SITE_BASE_URL": "https://aptera-booking-staging.chania-shore-excursions.pages.dev",
+    "ORIGINATING_SITE": "chaniashoreexcursions.com",
+    "ORIGINATING_PORT": "Chania (Souda)",
+    "OPERATOR_PORTAL_BASE_URL": "https://chania-bookings-staging.dark-violet-8d91.workers.dev",
+    "OPS_SYNC_MODE": "dry_run",
+    "OPS_SYNC_SOURCE": "chania"
+  },
+  // Paid TEST bookings may be pushed to wowatour-ops STAGING only.
+  "services": [
+    {
+      "binding": "OPS",
+      "service": "wowatour-ops-staging"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
+}

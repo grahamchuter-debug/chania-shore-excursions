@@ -51,12 +51,17 @@ for (const file of htmlFiles) {
   const isNoindex = /noindex/i.test(html) && /robots/i.test(html);
   const isLegal = rel.includes("/privacy") || rel.includes("/terms");
   const is404 = rel.includes("404") || rel.includes("_not-found");
+  // Transactional booking routes only: /book/<slug>/ and /book/<slug>/received/.
+  const isBookingFlow = /^\/book\/[a-z0-9-]+\/(received\/)?$/.test(rel);
   if (isNoindex) noindexPages.push(rel);
   else if (!is404) indexedPages.push(rel);
-  if (isNoindex && !isLegal && !is404) {
+  if (isBookingFlow && !isNoindex) fail(`Booking page must be noindex: ${rel}`);
+  if (isNoindex && !isLegal && !is404 && !isBookingFlow) {
     fail(`Unexpected noindex on public page: ${rel}`);
   }
 }
+const bookingFlowPages = noindexPages.filter((p) => p.startsWith("/book/"));
+if (bookingFlowPages.length) pass(`Booking flow pages are noindex: ${bookingFlowPages.join(", ")}`);
 if (noindexPages.filter((p) => p.includes("privacy") || p.includes("/terms")).length >= 2) {
   pass("Privacy and Terms correctly use noindex");
 }
@@ -173,7 +178,7 @@ if (homeHtml.includes('property="og:title"') && homeHtml.includes('property="og:
   fail("Open Graph metadata missing on homepage");
 }
 
-info("Intentional noindex pages: /privacy/, /terms/, 404/not-found");
+info("Intentional noindex pages: /privacy/, /terms/, /book/<slug>/ and /book/<slug>/received/, 404/not-found");
 info("Intentional redirects: www→non-www, http→https via Cloudflare + _redirects");
 
 console.log("\n=== SEO QA Report ===\n");

@@ -5,13 +5,18 @@
  *   node scripts/ranking-check.mjs check [outDir]      compare out/ with scripts/ranking-baseline.json (exit 1 on any change)
  *   node scripts/ranking-check.mjs snapshot <outDir>   rewrite the snapshot from a reviewed export
  *
+ *   --allow-booking-module   staging builds only: elements marked data-booking-module (the online
+ *                            booking panel and "Book now" link) are removed before comparing, so every
+ *                            other protected element must still be byte-identical. Production checks
+ *                            never pass this flag; snapshot refuses it.
+ *
  * Every protected page keeps its title, meta description, canonical, robots and H1. The Ancient Aptera
  * excursion additionally keeps its opening paragraph, FAQ section, JSON-LD (except the sitewide
  * TravelAgency block) and all visible text outside the "Related guides" list.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { extractPage, htmlRoutes, sha256 } from "./lib/html-extract.mjs";
+import { extractPage, htmlRoutes, sha256, stripBookingModules } from "./lib/html-extract.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const SNAPSHOT = join(ROOT, "scripts/ranking-baseline.json");
@@ -44,15 +49,30 @@ function rankingElements(route, html) {
   return elements;
 }
 
+const args = process.argv.slice(2);
+const allowBookingModule = args.includes("--allow-booking-module");
+const [mode = "check", outArg] = args.filter((a) => !a.startsWith("--"));
+const moduleCounts = {};
+
 function collect(outDir) {
   const pages = {};
   for (const [route, file] of [...htmlRoutes(outDir)].sort(([a], [b]) => a.localeCompare(b))) {
-    if (isProtected(route)) pages[route] = rankingElements(route, readFileSync(file, "utf8"));
+    if (!isProtected(route)) continue;
+    let html = readFileSync(file, "utf8");
+    if (allowBookingModule) {
+      const stripped = stripBookingModules(html);
+      html = stripped.html;
+      if (stripped.count) moduleCounts[route] = stripped.count;
+    }
+    pages[route] = rankingElements(route, html);
   }
   return pages;
 }
 
-const [mode = "check", outArg] = process.argv.slice(2);
+if (mode === "snapshot" && allowBookingModule) {
+  console.error("Refusing to snapshot with --allow-booking-module: the baseline must come from a reviewed production export.");
+  process.exit(1);
+}
 const outDir = outArg ?? join(ROOT, "out");
 if (!existsSync(outDir)) {
   console.error(`No export at ${outDir}; run npm run build first.`);
@@ -82,6 +102,9 @@ for (const [route, want] of Object.entries(expected)) {
   }
 }
 for (const route of Object.keys(actual)) if (!expected[route]) failures.push(`${route}: new protected page not in snapshot`);
+for (const route of Object.keys(moduleCounts)) {
+  if (route !== APTERA) failures.push(`${route}: booking module found on a page that must not carry one`);
+}
 
 const count = Object.keys(expected).length;
 if (failures.length) {
@@ -90,3 +113,7 @@ if (failures.length) {
   process.exit(1);
 }
 console.log(`Ranking check passed: ${count} protected pages unchanged (title, meta description, canonical, robots, H1; Aptera lead, FAQ, JSON-LD, body text).`);
+if (allowBookingModule) {
+  const n = moduleCounts[APTERA] ?? 0;
+  console.log(`  --allow-booking-module: ${n} booking module element(s) excluded on ${APTERA}; everything else compared strictly.`);
+}
