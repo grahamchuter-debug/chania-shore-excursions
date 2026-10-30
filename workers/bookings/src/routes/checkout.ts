@@ -27,11 +27,19 @@ import { bookingsAreEnabled, liveCheckoutBlock } from "../live-gate";
 import { createStripe } from "../stripe";
 import { assertStripeTestSecret, StripeModeError } from "../stripe-guard";
 import { checkoutSessionOverrides } from "../stripe-session-options";
+import {
+  abuseResponse,
+  checkoutBurstBlock,
+  checkoutClient,
+  clientIp,
+  newHoldBlock,
+  recordCheckoutAttempt,
+  recordCheckoutClient,
+} from "../abuse";
+import { checkoutTimes } from "../hold-timing";
+import { verifyTurnstile } from "../turnstile";
 
-/** Stripe requires Checkout Sessions to live at least 30 minutes. */
-export const CHECKOUT_SESSION_TTL_MS = 31 * 60_000;
-/** A hold outlives its Checkout Session so a payment completed at the last moment still has its seats. */
-export const HOLD_GRACE_MS = 10 * 60_000;
+export { CHECKOUT_SESSION_TTL_MS } from "../hold-timing";
 
 function siteBaseUrl(env: Env): string {
   const raw = (env.SITE_BASE_URL || "http://localhost:3000").trim().replace(/\/$/, "");
@@ -101,6 +109,27 @@ function lineItems(product: BookableProductConfig, quote: BookingQuote, descript
     }));
 }
 
+/**
+ * A double-submitted form (two identical requests at once) loses the insert race on the idempotency
+ * key: wait briefly for the winner's Checkout Session and return it instead of an error.
+ */
+async function racedSession(env: Env, idempotencyKey: string): Promise<{ id: string; url: string; reference: string } | null> {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const winner = await getBookingByIdempotencyKey(env, idempotencyKey);
+    if (!winner || winner.status !== "payment_pending") return null;
+    if (winner.stripe_checkout_session_id) {
+      try {
+        const session = await createStripe(env).checkout.sessions.retrieve(winner.stripe_checkout_session_id);
+        return session.url && session.status === "open" ? { id: session.id, url: session.url, reference: winner.booking_reference } : null;
+      } catch {
+        return null;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return null;
+}
+
 /** Closes earlier unpaid checkouts from the same browser session so they stop holding seats. */
 async function replacePreviousCheckouts(env: Env, bookingSessionId: string, keepKey: string): Promise<void> {
   const pending = await listPendingBookingsForSession(env, bookingSessionId);
@@ -149,6 +178,10 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
     return jsonResponse(invalid.body, invalid.status);
   }
   const body = input.body;
+
+  const client = await checkoutClient(request, env, body.customer.email);
+  const burst = await checkoutBurstBlock(env, client);
+  if (burst) return abuseResponse(burst);
 
   const scheduled = scheduledProduct(env, body.productId);
   if (!scheduled || scheduled.product.bookingMode !== "request") {
@@ -269,6 +302,29 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
     );
   }
 
+  // Everything below creates a NEW hold and Checkout Session; idempotent retries returned above.
+  const holdBlock = await newHoldBlock(env, client, { departureId: departure.id, seats, bookingSessionId: body.bookingSessionId, now });
+  if (holdBlock) {
+    await recordCheckoutAttempt(env, client, { departureId: departure.id, outcome: holdBlock.code === "RATE_LIMITED" ? "refused_rate" : "refused_holds", now });
+    return abuseResponse(holdBlock);
+  }
+  const human = await verifyTurnstile(env, body.turnstileToken, clientIp(request));
+  if (!human.ok) {
+    await recordCheckoutAttempt(env, client, { departureId: departure.id, outcome: "refused_turnstile", now });
+    console.warn(JSON.stringify({ turnstile_refused: true, code: human.code, reason: human.reason }));
+    return jsonResponse(
+      {
+        ok: false,
+        code: human.code,
+        message:
+          human.code === "TURNSTILE_UNAVAILABLE"
+            ? "We couldn't run the security check just now. Please try again in a minute. No payment was taken."
+            : "We couldn't verify this request. Please complete the security check and try again. No payment was taken.",
+      },
+      human.code === "TURNSTILE_UNAVAILABLE" ? 503 : 403,
+    );
+  }
+
   await replacePreviousCheckouts(env, body.bookingSessionId, idempotencyKey);
 
   const reference = createBookingReference(chaniaBookingCore);
@@ -282,8 +338,7 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   for (const [key, value] of Object.entries(attribution)) cancelParams.set(key, value);
   const cancelUrl = `${origin}${product.bookingPath}/?${cancelParams.toString()}`;
 
-  const sessionExpiresAt = new Date(now.getTime() + CHECKOUT_SESSION_TTL_MS);
-  const holdExpiresAt = new Date(sessionExpiresAt.getTime() + HOLD_GRACE_MS);
+  const { sessionExpiresAt, holdExpiresAt } = checkoutTimes(env, now);
 
   const storagePayload = {
     productId: body.productId,
@@ -342,6 +397,19 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   } catch (err) {
     const raced = await getBookingByIdempotencyKey(env, idempotencyKey);
     if (raced) {
+      const session = await racedSession(env, idempotencyKey);
+      if (session) {
+        return jsonResponse({
+          ok: true,
+          url: session.url,
+          checkoutUrl: session.url,
+          reference: session.reference,
+          sessionId: session.id,
+          status: "payment_pending",
+          reused: true,
+          preview: paymentsMode !== "live",
+        });
+      }
       return jsonResponse(
         { ok: false, code: "DUPLICATE_SUBMISSION", message: "This booking is already being processed. Please wait a moment and try again." },
         409,
@@ -350,6 +418,9 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
     console.error("insert_booking_failed", String(err).slice(0, 200));
     return jsonResponse({ ok: false, code: "PERSIST", message: "Could not create booking. No payment was taken." }, 500);
   }
+
+  await recordCheckoutClient(env, client, { bookingReference: reference, bookingSessionId: body.bookingSessionId, departureId: departure.id, now });
+  await recordCheckoutAttempt(env, client, { departureId: departure.id, outcome: "created", now });
 
   const held = await acquireSeats(env, {
     departureId: departure.id,

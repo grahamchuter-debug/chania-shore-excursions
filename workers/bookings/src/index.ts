@@ -10,7 +10,11 @@ import { includeTestDepartures, workerRuntime } from "./catalogue";
 import { handleAdminRequest, isAdminPath } from "./routes/admin";
 import { handleAvailability } from "./routes/availability";
 import { handleCreateCheckout } from "./routes/checkout";
-import { handleOperatorConfirm, handleOperatorDecline } from "./routes/operator";
+import { handleOperatorConfirm, handleOperatorDecline, handleReleaseTestHolds, handleTestEmail } from "./routes/operator";
+import { emailDeliveryMode } from "./email";
+import { turnstileEnforced } from "./turnstile";
+import { abuseProtectionEnabled } from "./abuse";
+import { holdGraceMs, stagingHoldTtlMs } from "./hold-timing";
 import { handleOperatorReviewAction, handleOperatorReviewPage } from "./routes/operator-review";
 import { handleGetCheckoutSession } from "./routes/session";
 import { handleStripeWebhook } from "./routes/webhook";
@@ -36,7 +40,13 @@ const worker = {
           mode,
           runtime: workerRuntime(env),
           testDepartures: includeTestDepartures(env),
-          emailDelivery: env.EMAIL_DELIVERY === "sink" ? "sink" : "resend",
+          emailDelivery: emailDeliveryMode(env),
+          emailBinding: Boolean(env.EMAIL),
+          abuseProtection: abuseProtectionEnabled(env),
+          rateLimitBindings: [env.RL_AVAILABILITY_IP, env.RL_CHECKOUT_IP, env.RL_CHECKOUT_EMAIL].filter(Boolean).length,
+          turnstile: turnstileEnforced(env) ? "enforce" : "off",
+          holdGraceMinutes: holdGraceMs(env) / 60_000,
+          stagingHoldTtlSeconds: (stagingHoldTtlMs(env) ?? 0) / 1000 || null,
           liveKeyPresent: isLiveStripeSecret(env.STRIPE_SECRET_KEY),
           liveKeyRejected: mode !== "live" && isLiveStripeSecret(env.STRIPE_SECRET_KEY),
         }),
@@ -79,6 +89,10 @@ function routeApiRequest(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return handleOperatorConfirm(request, env);
     case "POST /api/bookings/operator/decline":
       return handleOperatorDecline(request, env);
+    case "POST /api/bookings/operator/release-test-holds":
+      return handleReleaseTestHolds(request, env);
+    case "POST /api/bookings/operator/test-email":
+      return handleTestEmail(request, env);
     case "GET /operator/review":
       return handleOperatorReviewPage(request, env);
     case "POST /operator/review/action":

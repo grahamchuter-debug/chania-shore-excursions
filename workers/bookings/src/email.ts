@@ -1,8 +1,14 @@
 /**
- * Transactional email via Resend HTTP API (no SDK — Workers-friendly).
- * Pattern reused from sister destination Workers (Villefranche / Zadar / Zakynthos):
- * persist the booking first, enqueue an outbox row, then attempt send.
+ * Transactional email: persist the booking first, enqueue an outbox row, then attempt send.
  * Send failure must never lose the booking or change payment state.
+ *
+ * EMAIL_DELIVERY selects the provider:
+ *   "cloudflare"  Cloudflare Email Sending through the `send_email` binding EMAIL (same pattern as the
+ *                 shared wowatour-enquiries Worker, which sends from enquiries@chaniashoreexcursions.com).
+ *                 The binding's allowed_destination_addresses / allowed_sender_addresses are enforced by
+ *                 Cloudflare as well, so staging can only ever reach the addresses listed there.
+ *   "resend"      Resend HTTP API (RESEND_API_KEY), the sister-site pattern.
+ *   "sink"        record the routed email as delivered without calling any provider.
  */
 import { raiseOpsAlert } from "./alerts";
 import type { EmailOutboxKind, EmailOutboxRow } from "./db";
@@ -14,11 +20,13 @@ import {
 } from "./db";
 
 type EmailEnv = {
+  /** Cloudflare Email Sending binding (send_email). Required when EMAIL_DELIVERY=cloudflare. */
+  EMAIL?: SendEmail;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   EMAIL_FROM_NAME?: string;
   EMAIL_SENDING_ENABLED?: string;
-  /** "resend" (default) or "sink": record the routed email as delivered without calling a provider. */
+  /** "cloudflare" | "resend" (default) | "sink". */
   EMAIL_DELIVERY?: string;
   /** Non-live only: comma-separated recipients that may receive mail as addressed. */
   EMAIL_RECIPIENT_ALLOWLIST?: string;
@@ -57,8 +65,47 @@ export function routeRecipient(env: Pick<EmailEnv, "PAYMENTS_MODE" | "EMAIL_RECI
   return { to: redirect, redirectedFrom: address };
 }
 
-function emailDeliveryMode(env: Pick<EmailEnv, "EMAIL_DELIVERY">): "resend" | "sink" {
-  return env.EMAIL_DELIVERY === "sink" ? "sink" : "resend";
+export type EmailDeliveryMode = "cloudflare" | "resend" | "sink";
+
+export function emailDeliveryMode(env: Pick<EmailEnv, "EMAIL_DELIVERY">): EmailDeliveryMode {
+  if (env.EMAIL_DELIVERY === "sink") return "sink";
+  if (env.EMAIL_DELIVERY === "cloudflare") return "cloudflare";
+  return "resend";
+}
+
+function senderAddress(env: EmailEnv): { email: string; name: string } {
+  const raw = (env.EMAIL_FROM ?? "").trim();
+  if (!raw) throw new Error("EMAIL_FROM is required (verified sender address)");
+  const bracketed = raw.match(/^(.*)<([^>]+)>\s*$/);
+  if (bracketed) return { email: bracketed[2].trim(), name: bracketed[1].trim().replace(/^"|"$/g, "") };
+  return { email: raw, name: (env.EMAIL_FROM_NAME ?? "Chania Shore Excursions").trim() };
+}
+
+/** Cloudflare Email Sending. Errors carry no addresses: only the error code or class name is kept. */
+export async function sendViaCloudflare(
+  env: EmailEnv,
+  args: { to: string; subject: string; text: string; html: string },
+): Promise<ProviderSendResult> {
+  if (!env.EMAIL) return { accepted: false, error: "EMAIL send_email binding is not configured" };
+  let from: { email: string; name: string };
+  try {
+    from = senderAddress(env);
+  } catch (err) {
+    return { accepted: false, error: String(err) };
+  }
+  try {
+    const sent = await env.EMAIL.send({ from, to: args.to, subject: args.subject, text: args.text, html: args.html });
+    return { accepted: true, messageId: sent?.messageId || `cloudflare:${crypto.randomUUID()}` };
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    const label = typeof code === "string" ? code : err instanceof Error ? `${err.name}: ${err.message}` : "send_failed";
+    console.error(JSON.stringify({ email_provider_error: true, provider: "cloudflare", error: maskAddresses(label).slice(0, 200) }));
+    return { accepted: false, error: `cloudflare: ${maskAddresses(label).slice(0, 300)}` };
+  }
+}
+
+function maskAddresses(text: string): string {
+  return text.replace(/[^\s<>"'@]+@[^\s<>"'@]+/g, (m) => maskEmail(m));
 }
 
 export type ProviderSendResult = { accepted: true; messageId: string } | { accepted: false; error: string };
@@ -197,7 +244,11 @@ async function deliverOneRow(env: EmailEnv, row: EmailOutboxRow): Promise<void> 
       );
       return;
     }
-    const result = await sendViaResend(env, { to: routed.to, subject: routedSubject, text, html });
+    const provider = emailDeliveryMode(env);
+    const result =
+      provider === "cloudflare"
+        ? await sendViaCloudflare(env, { to: routed.to, subject: routedSubject, text, html })
+        : await sendViaResend(env, { to: routed.to, subject: routedSubject, text, html });
     if (!result.accepted) {
       await markEmailOutboxFailed(env, row.id, result.error);
       await alertEmailFailure(env, row, result.error);
@@ -207,6 +258,7 @@ async function deliverOneRow(env: EmailEnv, row: EmailOutboxRow): Promise<void> 
     console.info(
       JSON.stringify({
         email_sent: true,
+        provider,
         kind: row.kind,
         bookingReference: row.booking_reference,
         providerMessageId: result.messageId,

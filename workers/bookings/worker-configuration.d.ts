@@ -54,6 +54,32 @@ interface __BaseEnv_Env {
 	STRIPE_STATEMENT_DESCRIPTOR_SUFFIX?: string;
 	/** Exact card-statement text shown in customer emails; leave unset until verified on a real charge. */
 	STATEMENT_DESCRIPTOR_DISPLAY?: string;
+	/** Cloudflare Email Sending binding (send_email), used when EMAIL_DELIVERY=cloudflare. */
+	EMAIL?: SendEmail;
+	/** New-booking operations emails go here (default: the product's notificationEmail). */
+	OPS_NOTIFY_EMAIL?: string;
+	/** Workers Rate Limiting bindings (burst limits). Missing bindings fall back to the D1 caps only. */
+	RL_AVAILABILITY_IP?: RateLimit;
+	RL_CHECKOUT_IP?: RateLimit;
+	RL_CHECKOUT_EMAIL?: RateLimit;
+	/** HMAC key for hashed IP / email in the abuse counters. Secret. */
+	RATE_LIMIT_SALT?: string;
+	/** "enforce" (default) | "off" (ignored when PAYMENTS_MODE=live). */
+	ABUSE_PROTECTION?: string;
+	CHECKOUT_LIMIT_IP_HOURLY?: string;
+	CHECKOUT_LIMIT_EMAIL_HOURLY?: string;
+	MAX_ACTIVE_HOLDS_PER_IP?: string;
+	MAX_ACTIVE_HOLDS_PER_EMAIL?: string;
+	MAX_HELD_SEATS_PER_IP_PER_DEPARTURE?: string;
+	/** "off" (default) | "enforce": Cloudflare Turnstile Siteverify on new checkouts. */
+	TURNSTILE_MODE?: string;
+	/** Turnstile secret. Staging: Cloudflare's dummy test secrets; live refuses them. */
+	TURNSTILE_SECRET_KEY?: string;
+	TURNSTILE_EXPECTED_HOSTNAMES?: string;
+	/** Minutes a seat hold outlives its 31-minute Checkout Session (2–15, default 5). */
+	HOLD_GRACE_MINUTES?: string;
+	/** STAGING TEST HOOK (TEST mode + TEST departures only): hold lifetime in seconds. */
+	STAGING_HOLD_TTL_SECONDS?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

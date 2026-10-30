@@ -24,6 +24,21 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Cloudflare Email Sending on chaniashoreexcursions.com (already enabled; no DNS change for a new local
+  // part). Customers must be reachable in live mode, so no allowed_destination_addresses list here; outside
+  // live mode src/email.ts still redirects everything except EMAIL_RECIPIENT_ALLOWLIST to info@wowatour.com.
+  "send_email": [
+    {
+      "name": "EMAIL",
+      "allowed_sender_addresses": ["bookings@chaniashoreexcursions.com"]
+    }
+  ],
+  // Workers Rate Limiting (burst layer; D1 caps in src/abuse.ts behind it). Production namespaces 41201–41203.
+  "ratelimits": [
+    { "name": "RL_AVAILABILITY_IP", "namespace_id": "41201", "simple": { "limit": 60, "period": 60 } },
+    { "name": "RL_CHECKOUT_IP", "namespace_id": "41202", "simple": { "limit": 10, "period": 60 } },
+    { "name": "RL_CHECKOUT_EMAIL", "namespace_id": "41203", "simple": { "limit": 5, "period": 60 } }
+  ],
   "vars": {
     "PAYMENTS_MODE": "off",
     "BOOKINGS_ENABLED": "false",
@@ -44,6 +59,13 @@
     "OPS_SYNC_MODE": "off",
     "OPS_SYNC_SOURCE": "chania",
     "STRIPE_ADAPTIVE_PRICING": "off",
+    "OPS_NOTIFY_EMAIL": "info@wowatour.com",
+    "ABUSE_PROTECTION": "enforce",
+    "HOLD_GRACE_MINUTES": "5",
+    // Turnstile stays off until the owner creates the widget: then set TURNSTILE_SECRET_KEY (secret),
+    // TURNSTILE_MODE=enforce, TURNSTILE_EXPECTED_HOSTNAMES and rebuild the site with the site key.
+    "TURNSTILE_MODE": "off",
+    "TURNSTILE_EXPECTED_HOSTNAMES": "chaniashoreexcursions.com,www.chaniashoreexcursions.com",
     // Cloudflare Access for /admin: team domain and the Access application's AUD tag (not secrets).
     "ACCESS_TEAM_DOMAIN": "https://REPLACE-team.cloudflareaccess.com",
     "ACCESS_AUD": "REPLACE_WITH_ACCESS_APPLICATION_AUD",
@@ -53,7 +75,8 @@
   },
   // Secrets (names only; the owner sets them with `npx wrangler secret put <NAME> -c wrangler.production.jsonc`):
   // STRIPE_SECRET_KEY (restricted live key), STRIPE_WEBHOOK_SECRET, OPERATOR_TOKEN, OPS_SYNC_SECRET,
-  // PASSENGER_DATA_ENCRYPTION_KEY, SUPPLIER_COSTS_JSON, LIVE_PAYMENTS_UNLOCK, RESEND_API_KEY (only if Resend).
+  // PASSENGER_DATA_ENCRYPTION_KEY, SUPPLIER_COSTS_JSON, LIVE_PAYMENTS_UNLOCK, RATE_LIMIT_SALT,
+  // TURNSTILE_SECRET_KEY (after the widget exists), RESEND_API_KEY (only if Resend).
   // No OPS service binding: the production wowatour-ops Worker does not exist yet, and a binding to a
   // missing Worker fails the deploy. Add { "binding": "OPS", "service": "wowatour-ops" } and set
   // OPS_SYNC_MODE once ops production is live and the Chania direct source is applied there.

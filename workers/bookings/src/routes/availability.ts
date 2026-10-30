@@ -10,6 +10,7 @@ import { resourcesUnavailable, sellableSeatCap } from "../capacity";
 import { allowUnapprovedPriceInTest, scheduledProduct, workerRuntime } from "../catalogue";
 import { jsonResponse } from "../cors";
 import { departurePaidSummary, seatsTaken } from "../inventory";
+import { abuseResponse, availabilityBurstBlock } from "../abuse";
 
 export type DepartureAvailability = {
   id: string;
@@ -78,6 +79,8 @@ async function describeDeparture(env: Env, tour: ChaniaTour, departure: Departur
  * Reserve dates are never listed.
  */
 export async function handleAvailability(request: Request, env: Env, now = new Date()): Promise<Response> {
+  const limited = await availabilityBurstBlock(request, env);
+  if (limited) return abuseResponse(limited);
   const url = new URL(request.url);
   const productId = url.searchParams.get("productId")?.trim() ?? "";
   const scheduled = scheduledProduct(env, productId);

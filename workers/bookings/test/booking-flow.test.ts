@@ -64,6 +64,8 @@ function makeEnv(overrides: Record<string, unknown> = {}): Env {
     STRIPE_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
     OPERATOR_TEST_TOKEN: "operator-unit-token",
     OPS_SYNC_MODE: "off",
+    // Inventory and lifecycle tests reuse one customer email many times; abuse limits are covered in abuse.test.ts.
+    ABUSE_PROTECTION: "off",
     ...overrides,
   } as unknown as Env;
 }

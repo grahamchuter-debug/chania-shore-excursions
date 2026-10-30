@@ -35,6 +35,8 @@ export type ScheduledCheckoutInput = {
   acknowledgements: { request: boolean; minimumNumbers: boolean; admissionExcluded: boolean };
   clientDisplayedTotalCents?: number;
   attribution?: Attribution;
+  /** Cloudflare Turnstile response token (only checked when TURNSTILE_MODE=enforce). Not part of the idempotency key. */
+  turnstileToken?: string;
 };
 
 type Shape = { ok: true; body: ScheduledCheckoutInput } | { ok: false; field: string };
@@ -108,6 +110,7 @@ export function checkCheckoutShape(raw: unknown): Shape {
   if (total !== undefined && total !== null && !(typeof total === "number" && Number.isInteger(total))) {
     return { ok: false, field: "clientDisplayedTotalCents" };
   }
+  if (!isOptionalText(raw.turnstileToken, 2048)) return { ok: false, field: "turnstileToken" };
 
   return {
     ok: true,
@@ -130,6 +133,7 @@ export function checkCheckoutShape(raw: unknown): Shape {
       },
       clientDisplayedTotalCents: (total as number | undefined) ?? undefined,
       attribution: sanitizeAttribution(raw.attribution),
+      turnstileToken: typeof raw.turnstileToken === "string" ? raw.turnstileToken : undefined,
     },
   };
 }

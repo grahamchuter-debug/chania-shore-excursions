@@ -6,6 +6,10 @@ import { deliverPendingOutbox } from "./email";
 import { activePaidBookingRefs, departurePaidSummary, sweepExpiredHolds } from "./inventory";
 import { syncBookingsToOps } from "./ops-sync";
 import { checkDepartureViability, notifyAllocationChanges, type ViabilityReport } from "./vehicles";
+import { purgeAbuseData } from "./abuse";
+import { fulfillCheckoutSession } from "./fulfill";
+import { enqueuePostPaymentNotifications } from "./notify";
+import { createStripe } from "./stripe";
 
 export type CronReport = {
   holdsReleased: number;
@@ -16,8 +20,67 @@ export type CronReport = {
   viability: ViabilityReport;
 };
 
+/**
+ * Before lapsed holds are tidied, each one whose booking still has a Checkout Session is checked with
+ * Stripe: a session that was paid but whose webhook never arrived is fulfilled now (and flagged), and a
+ * session somehow still open is expired so it can no longer take a payment for seats that are free.
+ * Stripe being unreachable never blocks the sweep: lapsed holds stopped counting at expiry anyway, and a
+ * late payment is still handled safely at fulfilment.
+ */
+export async function reconcileLapsedHolds(env: Env, now = new Date(), limit = 20): Promise<{ checked: number; reconciledPaid: number; expiredOpen: number }> {
+  const result = await env.DB.prepare(
+    `SELECT b.booking_reference AS ref, b.stripe_checkout_session_id AS session_id
+     FROM seat_holds h JOIN bookings b ON b.booking_reference = h.booking_reference
+     WHERE h.status = 'held' AND h.expires_at <= ? AND b.status = 'payment_pending' AND b.stripe_checkout_session_id IS NOT NULL
+     ORDER BY h.expires_at ASC LIMIT ?`,
+  )
+    .bind(now.toISOString(), limit)
+    .all<{ ref: string; session_id: string }>();
+  const rows = result.results ?? [];
+  const report = { checked: 0, reconciledPaid: 0, expiredOpen: 0 };
+  if (!rows.length || (String(env.PAYMENTS_MODE) !== "test" && String(env.PAYMENTS_MODE) !== "live")) return report;
+  let stripe: ReturnType<typeof createStripe>;
+  try {
+    stripe = createStripe(env);
+  } catch {
+    return report;
+  }
+  for (const row of rows) {
+    try {
+      const session = await stripe.checkout.sessions.retrieve(row.session_id);
+      report.checked += 1;
+      if (session.status === "complete" && session.payment_status === "paid") {
+        const outcome = await fulfillCheckoutSession(env, session, now);
+        if (outcome.outcome === "fulfilled") {
+          report.reconciledPaid += 1;
+          await raiseOpsAlert(env, {
+            kind: "webhook_missed",
+            severity: "warning",
+            message: `Checkout for ${row.ref} was paid in Stripe but no webhook had been processed when its seat hold lapsed. The booking was reconciled from Stripe; check the webhook endpoint's delivery log.`,
+            dedupeKey: `webhook_missed:${row.session_id}`,
+            bookingReference: row.ref,
+            stripeObjectId: row.session_id,
+          });
+          await enqueuePostPaymentNotifications(env, outcome.booking);
+        }
+      } else if (session.status === "open") {
+        await stripe.checkout.sessions.expire(session.id);
+        report.expiredOpen += 1;
+      }
+    } catch (err) {
+      console.warn("reconcile_lapsed_hold_failed", row.ref, String(err).slice(0, 160));
+    }
+  }
+  return report;
+}
+
 /** Closes unpaid bookings whose seat hold has lapsed (abandoned checkouts). */
 export async function releaseAbandonedCheckouts(env: Env, now = new Date()): Promise<{ holds: number; bookings: number }> {
+  try {
+    await reconcileLapsedHolds(env, now);
+  } catch (err) {
+    console.error("cron_reconcile_failed", String(err).slice(0, 200));
+  }
   const refs = await sweepExpiredHolds(env, now);
   let bookings = 0;
   for (const ref of refs) {
@@ -121,6 +184,11 @@ export async function runScheduledJobs(env: Env, now = new Date()): Promise<Cron
     await deliverPendingOutbox(env);
   } catch (err) {
     console.error("cron_outbox_failed", String(err).slice(0, 200));
+  }
+  try {
+    await purgeAbuseData(env, now);
+  } catch (err) {
+    console.error("cron_abuse_purge_failed", String(err).slice(0, 200));
   }
   try {
     await syncBookingsToOps(env);

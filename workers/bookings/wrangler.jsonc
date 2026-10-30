@@ -23,18 +23,40 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Cloudflare Email Sending (domain chaniashoreexcursions.com, already enabled). Cloudflare itself refuses
+  // any recipient not listed here, so staging can only ever email the internal inbox.
+  "send_email": [
+    {
+      "name": "EMAIL",
+      "allowed_destination_addresses": ["info@wowatour.com"],
+      "allowed_sender_addresses": ["bookings@chaniashoreexcursions.com"]
+    }
+  ],
+  // Workers Rate Limiting (burst layer; the D1 caps in src/abuse.ts sit behind it). Periods: 10 or 60 s.
+  // Staging namespaces are separate from production's (41201–41203) and from wowatour-enquiries (41001).
+  "ratelimits": [
+    { "name": "RL_AVAILABILITY_IP", "namespace_id": "41101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "RL_CHECKOUT_IP", "namespace_id": "41102", "simple": { "limit": 10, "period": 60 } },
+    { "name": "RL_CHECKOUT_EMAIL", "namespace_id": "41103", "simple": { "limit": 5, "period": 60 } }
+  ],
   "vars": {
     "PAYMENTS_MODE": "test",
     "BOOKINGS_ENABLED": "true",
     "STAGING_TEST_DEPARTURES": "enabled",
     "STAGING_ALLOW_UNAPPROVED_PRICE": "true",
     "EMAIL_SENDING_ENABLED": "true",
-    "EMAIL_DELIVERY": "sink",
+    "EMAIL_DELIVERY": "cloudflare",
     "EMAIL_RECIPIENT_ALLOWLIST": "info@wowatour.com",
     "EMAIL_TEST_REDIRECT": "info@wowatour.com",
     "OPS_ALERT_EMAIL": "info@wowatour.com",
-    "EMAIL_FROM": "bookings@notifications.wowatour.com",
+    "OPS_NOTIFY_EMAIL": "info@wowatour.com",
+    "EMAIL_FROM": "bookings@chaniashoreexcursions.com",
     "EMAIL_FROM_NAME": "Chania Shore Excursions (STAGING)",
+    "ABUSE_PROTECTION": "enforce",
+    "HOLD_GRACE_MINUTES": "5",
+    // Cloudflare's published always-pass TEST secret is set as the TURNSTILE_SECRET_KEY secret on staging;
+    // the preview build uses the matching always-pass test site key.
+    "TURNSTILE_MODE": "enforce",
     "CORS_ALLOWED_ORIGINS": "http://localhost:3000,http://127.0.0.1:3000,https://aptera-booking-staging.chania-shore-excursions.pages.dev",
     "SITE_BASE_URL": "https://aptera-booking-staging.chania-shore-excursions.pages.dev",
     "ORIGINATING_SITE": "chaniashoreexcursions.com",
@@ -50,7 +72,8 @@
     // STATEMENT_DESCRIPTOR_DISPLAY stays unset: emails make no card-statement claim until verified.
   },
   // Secrets (set with `wrangler secret put`, never committed): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
-  // OPERATOR_TEST_TOKEN, OPS_SYNC_SECRET, PASSENGER_DATA_ENCRYPTION_KEY, RESEND_API_KEY, SUPPLIER_COSTS_JSON.
+  // OPERATOR_TEST_TOKEN, OPS_SYNC_SECRET, PASSENGER_DATA_ENCRYPTION_KEY, RESEND_API_KEY, SUPPLIER_COSTS_JSON,
+  // RATE_LIMIT_SALT, TURNSTILE_SECRET_KEY (Cloudflare's dummy always-pass test secret on staging).
   // Paid TEST bookings may be pushed to wowatour-ops STAGING only.
   "services": [
     {

@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AnalyticsEvents, trackEvent } from "@/lib/analytics";
-import { BOOKING_RUNTIME, BOOKINGS_API_URL, attributionFrom, type BookingProductRef } from "@/lib/booking-runtime";
+import { BOOKING_RUNTIME, BOOKINGS_API_URL, TURNSTILE_SITE_KEY, attributionFrom, type BookingProductRef } from "@/lib/booking-runtime";
+import { TurnstileWidget } from "@/components/booking/TurnstileWidget";
 import {
   bandRange,
   bookingSessionId,
@@ -100,6 +101,9 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
   const enquiryLink = product.draft ? "/enquire/" : enquiryHref(product.excursionSlug);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const needsTurnstile = TURNSTILE_SITE_KEY !== "";
   const search = useLocationSearch();
   const cancelled = new URLSearchParams(search).get("checkout") === "cancelled";
 
@@ -176,12 +180,14 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
           acknowledgements: { request: ackRequest, minimumNumbers: ackMinimum, admissionExcluded: needsAdmissionAck ? ackAdmission : false },
           clientDisplayedTotalCents: totalCents,
           attribution: attributionFrom(window.location.search),
+          ...(needsTurnstile && turnstileToken ? { turnstileToken } : {}),
         }),
       });
       const json = (await res.json()) as { ok: boolean; url?: string; message?: string };
       if (!res.ok || !json.ok || !json.url) {
         setError(json.message ?? "We couldn't start the secure payment. No payment was taken.");
         setSubmitting(false);
+        if (needsTurnstile) setTurnstileReset((n) => n + 1);
         return;
       }
       trackEvent(AnalyticsEvents.checkout_started, { productRef: productId, departureId: departure.id, seats });
@@ -189,6 +195,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
     } catch {
       setError("We couldn't reach the booking service. No payment was taken — please try again.");
       setSubmitting(false);
+      if (needsTurnstile) setTurnstileReset((n) => n + 1);
     }
   }
 
@@ -383,10 +390,21 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
             {error}
           </p>
         )}
+        {needsTurnstile && <TurnstileWidget siteKey={TURNSTILE_SITE_KEY} onToken={setTurnstileToken} resetSignal={turnstileReset} />}
         <button
           type="submit"
           className="btn-primary mt-4 w-full disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={!departure || submitting || !ackRequest || !ackMinimum || (needsAdmissionAck && !ackAdmission) || !name || !email || !phone}
+          disabled={
+            !departure ||
+            submitting ||
+            !ackRequest ||
+            !ackMinimum ||
+            (needsAdmissionAck && !ackAdmission) ||
+            !name ||
+            !email ||
+            !phone ||
+            (needsTurnstile && !turnstileToken)
+          }
           data-testid="pay-button"
         >
           {submitting ? "Opening secure payment…" : "Continue to secure payment"}

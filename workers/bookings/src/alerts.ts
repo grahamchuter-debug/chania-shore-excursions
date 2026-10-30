@@ -24,7 +24,9 @@ export type AlertKind =
   | "vehicle_allocation_changed"
   | "sprinter_not_confirmed"
   | "below_minimum_warning"
-  | "projected_loss";
+  | "projected_loss"
+  | "webhook_missed"
+  | "late_payment_reacquired";
 
 type AlertEnv = { DB: D1Database; OPS_ALERT_EMAIL?: string; PAYMENTS_MODE?: string };
 
@@ -62,6 +64,10 @@ const NEXT_STEP: Partial<Record<AlertKind, string>> = {
     "Early warning only. Decide by the run/cancel point whether to run the departure anyway; if cancelled, decline each booking to refund in full.",
   projected_loss:
     "Early warning only. Review the departure economics; running at a loss is an owner decision.",
+  webhook_missed:
+    "The booking was reconciled from Stripe. Check Stripe → Developers → Webhooks for failed deliveries to the bookings endpoint and the Worker logs.",
+  late_payment_reacquired:
+    "No action needed if the seats look right: the payment arrived after the seat hold lapsed and the seats were still free, so they were secured.",
 };
 
 export async function raiseOpsAlert(env: AlertEnv, alert: OpsAlertInput): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { abuseResponse, availabilityBurstBlock } from "../abuse";
 import { jsonResponse } from "../cors";
 import { getBookingByCheckoutSessionId, getBookingByReference } from "../db";
 import { createStripe } from "../stripe";
@@ -8,6 +9,8 @@ import { StripeModeError } from "../stripe-guard";
  * Stripe Checkout Session is retrieved only to display provider status.
  */
 export async function handleGetCheckoutSession(request: Request, env: Env): Promise<Response> {
+  const limited = await availabilityBurstBlock(request, env);
+  if (limited) return abuseResponse(limited);
   const url = new URL(request.url);
   const sessionId = url.searchParams.get("session_id")?.trim();
   const reference = url.searchParams.get("ref")?.trim();
@@ -26,7 +29,9 @@ export async function handleGetCheckoutSession(request: Request, env: Env): Prom
     let amountTotal: number | null = booking?.amount_total_cents ?? null;
     let currency: string | null = booking?.currency ?? null;
 
-    if (sessionId && (String(env.PAYMENTS_MODE) === "test" || String(env.PAYMENTS_MODE) === "live")) {
+    // Only this site's own sessions are looked up in Stripe (the account is shared with other sites).
+    const ownSession = Boolean(sessionId && booking?.stripe_checkout_session_id === sessionId);
+    if (sessionId && ownSession && (String(env.PAYMENTS_MODE) === "test" || String(env.PAYMENTS_MODE) === "live")) {
       const stripe = createStripe(env);
       const session = await stripe.checkout.sessions.retrieve(sessionId);
       paymentStatus = session.payment_status;

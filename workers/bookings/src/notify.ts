@@ -33,6 +33,8 @@ type NotifyEnv = {
   OPERATOR_PORTAL_BASE_URL?: string;
   SITE_BASE_URL?: string;
   STATEMENT_DESCRIPTOR_DISPLAY?: string;
+  /** Where new-booking operations emails go (default: the product's notificationEmail). */
+  OPS_NOTIFY_EMAIL?: string;
 };
 
 const destinationBrand = destinationBrandFromCore(chaniaBookingCore);
@@ -235,7 +237,7 @@ export async function enqueuePostPaymentNotifications(env: NotifyEnv, booking: B
       bookingReference: booking.booking_reference,
       kind: "ops_request",
       payload: {
-        to: product.supplier.notificationEmail,
+        to: env.OPS_NOTIFY_EMAIL?.trim() || product.supplier.notificationEmail,
         subject: ops.subject,
         heading: booking.status === "action_required" ? "PAID BOOKING — ACTION REQUIRED" : "NEW CHANIA BOOKING REQUEST",
         text: renderOpsRequestEmailText(ops.shell),

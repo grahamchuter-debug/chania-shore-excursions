@@ -10,7 +10,7 @@ import {
 import { departureCapacity, departureSaleBlock, statusAfterPaymentSuccess } from "../../../shared/world-booking";
 import { raiseOpsAlert, type AlertKind } from "./alerts";
 import { allowUnapprovedPriceInTest, claimContext, scheduledProduct, workerRuntime, type CatalogueEnv } from "./catalogue";
-import { acquireSeats, convertHoldToPaid, departurePaidSummary, releaseSeats, releaseUnpaidHold } from "./inventory";
+import { acquireSeats, convertHoldToPaid, departurePaidSummary, getHold, releaseSeats, releaseUnpaidHold } from "./inventory";
 import { notifyAllocationChanges } from "./vehicles";
 
 type DbEnv = { DB: D1Database };
@@ -56,7 +56,19 @@ async function secureSeatsForPayment(env: FulfilEnv, booking: BookingRow, now: D
 
   const capacity = departureCapacity(departure);
   const resources = claimContext(scheduled.tour, departure);
+  const priorHold = await getHold(env, booking.booking_reference);
+  const lateArrival = !priorHold || priorHold.status === "released" || (priorHold.status === "held" && priorHold.expires_at <= now.toISOString());
   let converted = await convertHoldToPaid(env, { bookingReference: booking.booking_reference, capacity, now, resources });
+  if (converted === "paid" && lateArrival) {
+    await raiseOpsAlert(env, {
+      kind: "late_payment_reacquired",
+      severity: "info",
+      message: `Payment for ${booking.booking_reference} arrived after its seat hold lapsed; the ${booking.seats ?? booking.guest_count} seat(s) were still free and are now secured.`,
+      dedupeKey: `late_payment_reacquired:${booking.booking_reference}`,
+      bookingReference: booking.booking_reference,
+      departureId: booking.departure_id,
+    });
+  }
   if (converted === "no_hold") {
     const acquired = await acquireSeats(env, {
       departureId: departure.id,

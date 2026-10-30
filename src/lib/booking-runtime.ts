@@ -15,6 +15,9 @@ export const BOOKINGS_API_URL = (process.env.NEXT_PUBLIC_BOOKINGS_API_URL ?? "")
 
 export const bookingEnabled = BOOKING_RUNTIME !== "off" && BOOKINGS_API_URL !== "";
 
+/** Cloudflare Turnstile site key (public). Empty: no widget, and the Worker must have TURNSTILE_MODE=off. */
+export const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "").trim();
+
 /**
  * Products sold online (definitions in booking-products.ts, imported by server components only so
  * product names and draft slugs never reach client bundles). Prices, departures, age bands and
