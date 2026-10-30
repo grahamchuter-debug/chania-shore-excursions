@@ -1,28 +1,8 @@
-import { appendFileSync, mkdirSync } from "node:fs";
 import { expect, test, type Frame, type Page, type TestInfo } from "@playwright/test";
+import { CARDS, browserOf, goToStripe, isDesktop, payWithCard, record, shot } from "./helpers";
 
-const SHOTS = process.env.E2E_SCREENSHOTS ?? "/tmp/chania-aptera-booking/screenshots";
-const LOG = process.env.E2E_BOOKING_LOG ?? "/tmp/chania-aptera-booking/e2e-bookings.jsonl";
 const SEO_PAGE = "/shore-excursions/ancient-aptera-excursion/";
 const BOOK_PAGE = "/book/ancient-aptera-chania-old-town/";
-mkdirSync(SHOTS, { recursive: true });
-
-const CARDS = {
-  success: "4242424242424242",
-  declined: "4000000000000002",
-  threeDS: "4000002500003155",
-} as const;
-
-async function shot(page: Page, info: TestInfo, step: string) {
-  await page.screenshot({ path: `${SHOTS}/${info.project.name}--${step}.png`, fullPage: false, animations: "disabled" });
-}
-
-function record(info: TestInfo, data: Record<string, unknown>) {
-  appendFileSync(LOG, JSON.stringify({ project: info.project.name, at: new Date().toISOString(), ...data }) + "\n");
-}
-
-const isDesktop = (info: TestInfo) => info.project.name.endsWith("-desktop");
-const browserOf = (info: TestInfo) => info.project.name.split("-")[0];
 
 /** Spread paid seats over the two 12-seat TEST departures so the matrix never sells out. */
 function happyDeparture(info: TestInfo): string {
@@ -49,25 +29,6 @@ async function fillBookingForm(page: Page, info: TestInfo, opts: { departure: st
   await page.getByTestId("ack-minimum").check();
   await page.getByTestId("ack-admission").check();
   await expect(page.getByTestId("total")).toContainText("€");
-}
-
-async function goToStripe(page: Page) {
-  await page.getByTestId("pay-button").click();
-  await page.waitForURL(/checkout\.stripe\.com/, { timeout: 45_000 });
-  await page.locator("#cardNumber").waitFor({ timeout: 45_000 });
-}
-
-async function payWithCard(page: Page, card: string) {
-  await page.locator("#cardNumber").fill(card);
-  await page.locator("#cardExpiry").fill("12 / 34");
-  await page.locator("#cardCvc").fill("123");
-  const name = page.locator("#billingName");
-  if (await name.isVisible().catch(() => false)) await name.fill("E2E Test Cardholder");
-  const country = page.locator("#billingCountry");
-  if (await country.isVisible().catch(() => false)) await country.selectOption("GB");
-  const postal = page.locator("#billingPostalCode");
-  if (await postal.isVisible().catch(() => false)) await postal.fill("SW1A 1AA");
-  await page.locator('[data-testid="hosted-payment-submit-button"], button.SubmitButton').first().click();
 }
 
 /** Stripe's test 3DS challenge sits in nested iframes; find the frame with the authorise button. */
