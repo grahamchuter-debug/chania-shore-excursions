@@ -119,8 +119,7 @@ export function recommendations(cfg, tourId) {
   const tour = cfg.tours[tourId];
   const t = cfg.recommendationTargets;
   const included = tour.stagingModel !== "customer_payable";
-  const models = tourId === "ancient-aptera-chania-old-town" ? [false, true] : [included];
-  return models.map((admissionIncluded) => {
+  return [included].map((admissionIncluded) => {
     const direct = priceFor(cfg, tour, admissionIncluded, (r) => departureRow(cfg, tour, "direct", adultsOnly(t.minimum), { admissionIncluded, retail: r }).grossMargin >= t.directMarginAtMinimum);
     const ota = Object.fromEntries(
       ["viator", "getyourguide"].map((c) => [

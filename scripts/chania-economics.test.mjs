@@ -64,10 +64,12 @@ describe("chania economics", () => {
     expect(ota.grossMargin).toBeCloseTo(ota.profit / ota.gross);
   });
 
-  it("recommends both Aptera models and leaves the configured price unchanged", () => {
-    const recs = recommendations(cfg, "ancient-aptera-chania-old-town");
-    expect(recs.map((r) => r.admissionIncluded)).toEqual([false, true]);
-    expect(recs[1].direct).toBeGreaterThan(recs[0].direct);
+  it("recommends a price for the configured admission model only and leaves the configured price unchanged", () => {
+    const payable = recommendations(cfg, "ancient-aptera-chania-old-town");
+    expect(payable.map((r) => r.admissionIncluded)).toEqual([false]);
+    const included = recommendations({ ...cfg, tours: { ...cfg.tours, "ancient-aptera-chania-old-town": { ...T1, stagingModel: "included" } } }, "ancient-aptera-chania-old-town");
+    expect(included.map((r) => r.admissionIncluded)).toEqual([true]);
+    expect(included[0].direct).toBeGreaterThan(payable[0].direct);
     expect(T1.retail.adult).toBe(100);
   });
 
