@@ -9,7 +9,7 @@ import {
 } from "./db";
 import { departureCapacity, departureSaleBlock, statusAfterPaymentSuccess } from "../../../shared/world-booking";
 import { raiseOpsAlert, type AlertKind } from "./alerts";
-import { allowUnapprovedPriceInTest, scheduledProduct, workerRuntime, type CatalogueEnv } from "./catalogue";
+import { allowUnapprovedPriceInTest, claimContext, scheduledProduct, workerRuntime, type CatalogueEnv } from "./catalogue";
 import { acquireSeats, convertHoldToPaid, departurePaidSummary, releaseSeats, releaseUnpaidHold } from "./inventory";
 import { notifyAllocationChanges } from "./vehicles";
 
@@ -55,7 +55,8 @@ async function secureSeatsForPayment(env: FulfilEnv, booking: BookingRow, now: D
   }
 
   const capacity = departureCapacity(departure);
-  let converted = await convertHoldToPaid(env, { bookingReference: booking.booking_reference, capacity, now });
+  const resources = claimContext(scheduled.tour, departure);
+  let converted = await convertHoldToPaid(env, { bookingReference: booking.booking_reference, capacity, now, resources });
   if (converted === "no_hold") {
     const acquired = await acquireSeats(env, {
       departureId: departure.id,
@@ -65,6 +66,7 @@ async function secureSeatsForPayment(env: FulfilEnv, booking: BookingRow, now: D
       expiresAt: now,
       now,
       status: "paid",
+      resources,
     });
     converted = acquired ? "paid" : "no_inventory";
   }

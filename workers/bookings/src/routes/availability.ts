@@ -1,15 +1,15 @@
+import type { ChaniaTour } from "../../../../shared/destinations/chania-tours";
 import {
   MAX_AUTO_SELL_SEATS,
-  departureCapacity,
   departureSaleBlock,
   minimumPaidSeatsFor,
   saleCutoff,
-  type DepartureCommercials,
   type DepartureConfig,
 } from "../../../../shared/world-booking/departures";
+import { resourcesUnavailable, sellableSeatCap } from "../capacity";
 import { allowUnapprovedPriceInTest, scheduledProduct, workerRuntime } from "../catalogue";
 import { jsonResponse } from "../cors";
-import { departurePaidSummary, seatsRemaining } from "../inventory";
+import { departurePaidSummary, seatsTaken } from "../inventory";
 
 export type DepartureAvailability = {
   id: string;
@@ -25,28 +25,27 @@ export type DepartureAvailability = {
   message: string | null;
   saleClosesAt: string | null;
   testOnly: boolean;
-  /** Seats sold online for this date: 10 with the Sprinter confirmed, 6 with the minivan only. */
+  /** Seats sold online for this date: vehicle confirmation, limited by the shared supplier pool. */
   seatCap: number;
 };
 
 const FEW_LEFT = 2;
 
-async function describeDeparture(
-  env: Env,
-  departure: DepartureConfig,
-  commercials: DepartureCommercials,
-  now: Date,
-): Promise<DepartureAvailability> {
+async function describeDeparture(env: Env, tour: ChaniaTour, departure: DepartureConfig, now: Date): Promise<DepartureAvailability> {
+  const commercials = tour.commercials;
   const summary = await departurePaidSummary(env, departure.id);
   const operating = summary.confirmedBookings > 0;
-  const block = departureSaleBlock({
-    departure,
-    commercials,
-    runtime: workerRuntime(env),
-    now,
-    operating,
-    allowUnapprovedPriceInTest: allowUnapprovedPriceInTest(env),
-  });
+  const seatCap = await sellableSeatCap(env, tour, departure, now);
+  const taken = await seatsTaken(env, departure.id, now);
+  const block =
+    departureSaleBlock({
+      departure,
+      commercials,
+      runtime: workerRuntime(env),
+      now,
+      operating,
+      allowUnapprovedPriceInTest: allowUnapprovedPriceInTest(env),
+    }) ?? (seatCap < 1 && taken === 0 ? resourcesUnavailable() : null);
   const base = {
     id: departure.id,
     date: departure.date,
@@ -57,13 +56,13 @@ async function describeDeparture(
     timesToVerify: true,
     testOnly: Boolean(departure.testOnly),
     saleClosesAt: saleCutoff(departure, commercials, operating).toISOString(),
-    seatCap: departureCapacity(departure),
+    seatCap,
   };
   if (block) {
     const closed = block.code === "PAST_CUTOFF" || block.code === "PAST_DATE" || block.code === "CLOSED_WEEKDAY";
     return { ...base, status: closed ? "closed" : "not_open", seatsRemaining: null, blockCode: block.code, message: block.message };
   }
-  const remaining = await seatsRemaining(env, departure.id, departureCapacity(departure), now);
+  const remaining = Math.max(0, seatCap - taken);
   return {
     ...base,
     status: remaining === 0 ? "sold_out" : remaining <= FEW_LEFT ? "few_left" : "available",
@@ -75,7 +74,8 @@ async function describeDeparture(
 
 /**
  * Public availability for the booking page. Exposes only selling prices and seat counts:
- * no supplier costs, no booking or customer data.
+ * no supplier costs, channel prices, resource pools, or booking and customer data.
+ * Reserve dates are never listed.
  */
 export async function handleAvailability(request: Request, env: Env, now = new Date()): Promise<Response> {
   const url = new URL(request.url);
@@ -85,8 +85,9 @@ export async function handleAvailability(request: Request, env: Env, now = new D
     return jsonResponse({ ok: false, code: "UNKNOWN_PRODUCT", message: "Unknown excursion." }, 404);
   }
   const runtime = workerRuntime(env);
-  const { product, commercials } = scheduled;
-  const departures = await Promise.all(scheduled.departures.map((d) => describeDeparture(env, d, commercials, now)));
+  const { product, commercials, tour } = scheduled;
+  const listed = scheduled.departures.filter((d) => d.planStatus !== "reserve");
+  const departures = await Promise.all(listed.map((d) => describeDeparture(env, tour, d, now)));
   const priceApproved = commercials.priceApproval.approved;
   const showPrices = runtime !== "off" && (priceApproved || allowUnapprovedPriceInTest(env));
 
@@ -104,6 +105,8 @@ export async function handleAvailability(request: Request, env: Env, now = new D
           proposedNotApproved: !priceApproved,
         }
       : null,
+    ageBands: product.ageBands.map((b) => ({ id: b.id, label: b.label, minAge: b.minAge, maxAge: b.maxAge })),
+    inclusions: { summary: tour.inclusions.summary, admissionAcknowledgement: tour.inclusions.checkoutAcknowledgement },
     maxSeatsPerBooking: product.capacity.maxGuestsPerBooking,
     maxGroupSize: MAX_AUTO_SELL_SEATS,
     minimumPaidSeats: commercials.minimumPaidSeats,
@@ -111,7 +114,7 @@ export async function handleAvailability(request: Request, env: Env, now = new D
     closedWeekdays: commercials.closedWeekdays,
     departures: departures.map((d) => ({
       ...d,
-      minimumPaidSeats: minimumPaidSeatsFor(scheduled.departures.find((x) => x.id === d.id)!, commercials),
+      minimumPaidSeats: minimumPaidSeatsFor(listed.find((x) => x.id === d.id)!, commercials),
     })),
   });
   response.headers.set("cache-control", "no-store");

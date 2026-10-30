@@ -16,13 +16,18 @@ import { confirmBooking, declineBooking, guestsFromBooking } from "../operator-a
 import { listOperatorAudit, recordOperatorAudit, type OperatorAuditRow } from "../operator-tokens";
 import { decryptPassengers } from "../passenger-crypto";
 import { listOpenAlerts } from "../alerts";
-import { scheduledProduct, findDeparture } from "../catalogue";
+import { allowUnapprovedPriceInTest, claimContext, findDeparture, findDepartureWithTour, scheduledProducts, workerRuntime } from "../catalogue";
 import { departurePaidSummary, getAllocation } from "../inventory";
 import { projectDeparture, supplierCosts, vehicleFormFieldsHtml, vehicleStatusRows } from "../vehicles";
-import { APTERA_PRODUCT_ID } from "../../../../shared/destinations/chania-products";
+import { allExposures } from "../channels";
+import { sellableSeatCap } from "../capacity";
+import { listClaims } from "../resources";
+import { returnBufferMinutes } from "../../../../shared/world-booking/departures";
 import {
   VEHICLE_LABELS,
   departureCapacity,
+  departureSaleBlock,
+  minimumPaidSeatsFor,
   type DepartureConfig,
   type VehicleKey,
 } from "../../../../shared/world-booking/departures";
@@ -385,10 +390,14 @@ async function departurePanel(env: Env, departure: DepartureConfig, booking?: Bo
   const allocation = await getAllocation(env, departure.id);
   const summary = await departurePaidSummary(env, departure.id);
   const costs = supplierCosts(env);
-  const projection = projectDeparture(summary, costs);
+  const found = findDepartureWithTour(env, departure.id);
+  const projection = projectDeparture(summary, costs, found?.tour.product.id);
+  const pool = found ? claimContext(found.tour, departure).pool : null;
   const rows: Array<[string, string]> = [
     ["Departure", `${departure.id} · ${departure.date} · ${departure.shipName}`],
-    ["Seat cap online", `${departureCapacity(departure)}`],
+    ["Tour", found?.tour.product.name ?? "unknown"],
+    ["Seat cap online", `${departureCapacity(departure)} (vehicle confirmation); ${found ? await sellableSeatCap(env, found.tour, departure) : "?"} after the shared pool`],
+    ["Supplier pool", pool ? `${pool.key}: minivans ${pool.minivan6}, Sprinters ${pool.sprinter10}, licensed guides ${pool.licensedGuides}, English guides ${pool.englishGuides}${pool.verified ? "" : " (nothing confirmed)"}` : "—"],
     ["Seats taken (paid + holds)", `${allocation?.occupied_seats ?? 0} → ${vehicleName(allocation?.vehicle)}`],
     ["Paid seats", `${summary.paidSeats} → ${vehicleName(allocation?.paid_vehicle)}`],
     ...vehicleStatusRows(departure),
@@ -404,25 +413,44 @@ async function departurePanel(env: Env, departure: DepartureConfig, booking?: Bo
 }
 
 async function departuresPage(env: Env, actor: string): Promise<Response> {
-  const scheduled = scheduledProduct(env, APTERA_PRODUCT_ID);
   const costs = supplierCosts(env);
+  const now = new Date();
   const rows: string[] = [];
-  for (const d of scheduled?.departures ?? []) {
-    const allocation = await getAllocation(env, d.id);
-    const summary = await departurePaidSummary(env, d.id);
-    const projection = projectDeparture(summary, costs);
-    rows.push(`<tr>
-      <td class="mono">${escapeHtml(d.id)}</td>
-      <td>${escapeHtml(d.date)}<br><span class="small">${escapeHtml(d.shipName)}</span></td>
-      <td>${departureCapacity(d)}</td>
+  for (const scheduled of scheduledProducts(env)) {
+    rows.push(`<tr><th colspan="11">${escapeHtml(scheduled.tour.code)} · ${escapeHtml(scheduled.product.name)}</th></tr>`);
+    for (const d of scheduled.departures) {
+      const allocation = await getAllocation(env, d.id);
+      const summary = await departurePaidSummary(env, d.id);
+      const projection = projectDeparture(summary, costs, scheduled.product.id);
+      const block = departureSaleBlock({
+        departure: d,
+        commercials: scheduled.commercials,
+        runtime: workerRuntime(env),
+        now,
+        operating: summary.confirmedBookings > 0,
+        allowUnapprovedPriceInTest: allowUnapprovedPriceInTest(env),
+      });
+      const exposures = allExposures({ saleBlock: block, paidSeats: summary.paidSeats, minimum: minimumPaidSeatsFor(d, scheduled.commercials) });
+      const pool = claimContext(scheduled.tour, d).pool;
+      const buffer = scheduled.commercials.tourDurationMinutes != null ? returnBufferMinutes(d, scheduled.commercials.tourDurationMinutes) : null;
+      rows.push(`<tr>
+      <td class="mono">${escapeHtml(d.id)}${d.planStatus === "reserve" ? "<br><span class=\"small\">reserve</span>" : ""}</td>
+      <td>${escapeHtml(d.date)}<br><span class="small">${escapeHtml(d.shipName)} ${escapeHtml(d.portArrival)}–${escapeHtml(d.portDeparture)}</span></td>
+      <td>${await sellableSeatCap(env, scheduled.tour, d)}<br><span class="small">${escapeHtml(pool.key)}</span></td>
       <td>${allocation?.occupied_seats ?? 0} / ${summary.paidSeats}</td>
       <td>${escapeHtml(vehicleName(allocation?.paid_vehicle ?? allocation?.vehicle))}</td>
-      <td>${escapeHtml(d.supplier.vehicles.minivan6)} / ${escapeHtml(d.supplier.vehicles.sprinter10)} / manual</td>
-      <td>${escapeHtml(d.supplier.guide)}${d.supplier.guideReservationVerified ? "" : " (unverified)"}</td>
+      <td>${escapeHtml(d.supplier.vehicles.minivan6)} / ${escapeHtml(d.supplier.vehicles.sprinter10)} / manual<br><span class="small">${escapeHtml(d.supplier.guide)}${d.supplier.guideReservationVerified ? "" : " (unverified)"}</span></td>
+      <td>${escapeHtml(block?.code ?? "on sale")}${d.opening ? `<br><span class="small">${escapeHtml(d.opening.status)}</span>` : ""}${buffer != null ? `<br><span class="small">return buffer ${buffer} min</span>` : ""}</td>
+      <td class="small">${exposures.map((e) => `${escapeHtml(e.channel)}: ${e.exposed ? "exposed" : `blocked — ${escapeHtml(e.reasons.join("; "))}`}`).join("<br>")}</td>
       <td>${escapeHtml(costs ? money(projection.supplierCostCents) : "not set")}</td>
       <td>${escapeHtml(money(projection.grossProfitCents))}</td>
     </tr>`);
+    }
   }
+  const claims = await listClaims(env);
+  const claimRows = claims
+    .map((c) => `<tr><td class="mono">${escapeHtml(c.pool_key)}</td><td class="mono">${escapeHtml(c.departure_id)}</td><td>${escapeHtml(c.kind)}</td><td>${escapeHtml(c.resource)}</td></tr>`)
+    .join("");
   const alerts = await listOpenAlerts(env, 100);
   const alertRows = alerts
     .map(
@@ -433,9 +461,13 @@ async function departuresPage(env: Env, actor: string): Promise<Response> {
     "Departures",
     `<div class="card">
       <div class="eyebrow">Chania booking admin</div>
-      <h1>Departures &amp; vehicles</h1>
-      <p class="muted">Admin only. Supplier costs come from a private Worker secret and are never shown to customers. Cap: 10 if the 10-seat Sprinter is confirmed or guaranteed, 6 if only the minivan is confirmed, otherwise 0.</p>
-      <div class="table-scroll"><table><thead><tr><th>Departure</th><th>Date / ship</th><th>Cap</th><th>Taken / paid</th><th>Vehicle (paid)</th><th>Minivan 6 / Sprinter 10 / 19</th><th>Guide</th><th>Supplier cost</th><th>Projected GP</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+      <h1>Departures, vehicles &amp; channels</h1>
+      <p class="muted">Admin only. Supplier costs come from a private Worker secret and are never shown to customers. Cap: 10 if the 10-seat Sprinter is confirmed or guaranteed, 6 if only the minivan is confirmed, otherwise 0; then limited by what the shared supplier pool for the date can still give this tour. Channel exposure is a gate only: nothing is published to any channel.</p>
+      <div class="table-scroll"><table><thead><tr><th>Departure</th><th>Date / ship</th><th>Sellable cap / pool</th><th>Taken / paid</th><th>Vehicle (paid)</th><th>Minivan 6 / Sprinter 10 / 19 · guide</th><th>Sale gate</th><th>Channel exposure</th><th>Supplier cost</th><th>Projected GP</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+    </div>
+    <div class="card">
+      <h2>Supplier resource claims</h2>
+      ${claimRows ? `<div class="table-scroll"><table><thead><tr><th>Pool</th><th>Departure</th><th>Kind</th><th>Resource</th></tr></thead><tbody>${claimRows}</tbody></table></div>` : `<p class="muted">No vehicle or guide is claimed by any departure.</p>`}
     </div>
     <div class="card">
       <h2>Open alerts</h2>

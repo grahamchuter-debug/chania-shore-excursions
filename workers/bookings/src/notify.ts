@@ -1,6 +1,6 @@
 import { chaniaBookingCore } from "../../../shared/destinations/chania";
-import { APTERA_COMMERCIALS, findChaniaBookingProduct } from "../../../shared/destinations/chania-products";
-import { findApteraDeparture } from "../../../shared/destinations/chania-departures";
+import { findChaniaBookingProduct } from "../../../shared/destinations/chania-products";
+import { findChaniaDeparture, findChaniaTour } from "../../../shared/destinations/chania-tours";
 import { departureCapacity } from "../../../shared/world-booking/departures";
 import type { BookingSummaryRow } from "../../../shared/world-booking/email-shell";
 import {
@@ -46,7 +46,7 @@ function guestsFromBooking(booking: BookingRow) {
 }
 
 function cruiseFromBooking(booking: BookingRow) {
-  const departure = booking.departure_id ? findApteraDeparture(booking.departure_id, { includeTestOnly: true }) : undefined;
+  const departure = booking.departure_id ? findChaniaDeparture(booking.departure_id, { includeTestOnly: true })?.departure : undefined;
   return {
     date: booking.cruise_date,
     shipName: booking.ship_name,
@@ -69,7 +69,7 @@ function childrenAges(booking: BookingRow): number[] {
 /** Departure facts shown in every email. Joining point and timings are only sent on confirmation. */
 export function departureRows(booking: BookingRow, audience: "customer" | "ops"): BookingSummaryRow[] {
   const rows: BookingSummaryRow[] = [];
-  const departure = booking.departure_id ? findApteraDeparture(booking.departure_id, { includeTestOnly: true }) : undefined;
+  const departure = booking.departure_id ? findChaniaDeparture(booking.departure_id, { includeTestOnly: true })?.departure : undefined;
   if (departure) {
     rows.push({ label: "Port", value: "Souda Cruise Port (Chania)" });
     if (audience === "ops") {
@@ -115,12 +115,15 @@ export function paymentRows(booking: BookingRow, env: Pick<Env, "STATEMENT_DESCR
 }
 
 function opsActionSteps(booking: BookingRow): string[] {
+  const commercials = findChaniaTour(booking.product_id)?.commercials;
+  const minimum = commercials?.minimumPaidSeats ?? 4;
+  const cutoffHours = commercials?.supplierConfirmationCutoffHours ?? 48;
   const steps = [
-    `Check paid seats on this departure against the minimum of ${APTERA_COMMERCIALS.minimumPaidSeats} paying passengers (infants included) and the confirmed vehicle.`,
+    `Check paid seats on this departure against the minimum of ${minimum} paying passengers (infants included) and the confirmed vehicle.`,
     "Vehicle: 1–6 seats = 6-seat minivan; 7–10 = 10-seat Sprinter (must be confirmed for the date). Never move to the 19-seat vehicle without the customer's consent.",
     "Ask the supplier to confirm vehicle and guide for this departure; record their reference and the vehicle when you confirm.",
     "Confirm the booking (sends the customer confirmation) or decline it (refunds in full automatically).",
-    `Departures must be confirmed with the supplier ${APTERA_COMMERCIALS.supplierConfirmationCutoffHours} hours before the ship arrives.`,
+    `Departures must be confirmed with the supplier ${cutoffHours} hours before the ship arrives.`,
   ];
   if (booking.status === "action_required") {
     steps.unshift(`This booking needs attention before anything else: ${booking.action_reason ?? "see the ops alert"}.`);

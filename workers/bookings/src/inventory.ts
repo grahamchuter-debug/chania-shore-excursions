@@ -10,8 +10,20 @@
  *
  * The departure's vehicle allocation (departure_allocations) is recomputed in the same D1 batch
  * (one transaction) as every seat write, so the recorded vehicle always matches the seats sold.
+ * When a ClaimContext is given, the same batch also claims the supplier vehicle/guide the seats need
+ * from the shared pool (see resources.ts); the seat write only happens if those claims cover it.
  */
 import { VEHICLE_SEATS } from "../../../shared/world-booking/departures";
+import {
+  claimStatements,
+  claimsCoverSql,
+  downgradeVehicleStatement,
+  dropLapsedClaimsStatement,
+  guardStatements,
+  guideThreshold,
+  isGuardAbort,
+  type ClaimContext,
+} from "./resources";
 
 type DbEnv = { DB: D1Database };
 
@@ -162,9 +174,11 @@ export async function acquireSeats(
     expiresAt: Date;
     now: Date;
     status?: "held" | "paid";
+    resources?: ClaimContext;
   },
 ): Promise<boolean> {
   const nowIso = args.now.toISOString();
+  if (args.resources) return acquireSeatsWithClaims(env, { ...args, resources: args.resources }, nowIso);
   try {
     const [result] = await env.DB.batch([
       env.DB.prepare(
@@ -194,6 +208,52 @@ export async function acquireSeats(
   }
 }
 
+/** Seat hold plus exclusive vehicle/guide claims in one transaction; all or nothing. */
+async function acquireSeatsWithClaims(
+  env: DbEnv,
+  args: {
+    departureId: string;
+    bookingReference: string;
+    seats: number;
+    capacity: number;
+    expiresAt: Date;
+    now: Date;
+    status?: "held" | "paid";
+    resources: ClaimContext;
+  },
+  nowIso: string,
+): Promise<boolean> {
+  const claim = { departureId: args.departureId, bookingReference: args.bookingReference, seats: args.seats, nowIso };
+  try {
+    await env.DB.batch([
+      ...claimStatements(env, args.resources, claim),
+      env.DB.prepare(
+        `INSERT INTO seat_holds (id, departure_id, booking_reference, seats, status, expires_at, released_reason, created_at, updated_at)
+         SELECT ?5, ?1, ?2, ?3, ?6, ?7, NULL, ?4, ?4
+         WHERE ?8 - (SELECT COALESCE(SUM(seats), 0) FROM seat_holds
+                     WHERE departure_id = ?1 AND (status = 'paid' OR (status = 'held' AND expires_at > ?4))) >= ?3
+           AND ${claimsCoverSql("?9")}`,
+      ).bind(
+        args.departureId,
+        args.bookingReference,
+        args.seats,
+        nowIso,
+        crypto.randomUUID(),
+        args.status ?? "held",
+        args.expiresAt.toISOString(),
+        args.capacity,
+        guideThreshold(args.resources),
+      ),
+      ...guardStatements(env, args.bookingReference, false),
+      allocationStatement(env, { departureId: args.departureId }, args.now),
+    ]);
+    return true;
+  } catch (err) {
+    if (/UNIQUE/i.test(String(err)) || isGuardAbort(err)) return false;
+    throw err;
+  }
+}
+
 export type ConvertResult = "paid" | "already_paid" | "no_inventory" | "no_hold";
 
 /**
@@ -202,9 +262,45 @@ export type ConvertResult = "paid" | "already_paid" | "no_inventory" | "no_hold"
  */
 export async function convertHoldToPaid(
   env: DbEnv,
-  args: { bookingReference: string; capacity: number; now: Date },
+  args: { bookingReference: string; capacity: number; now: Date; resources?: ClaimContext },
 ): Promise<ConvertResult> {
   const nowIso = args.now.toISOString();
+  if (args.resources) {
+    const existing = await getHold(env, args.bookingReference);
+    if (!existing) return "no_hold";
+    if (existing.status === "paid") return "already_paid";
+    const claim = { departureId: existing.departure_id, bookingReference: args.bookingReference, seats: existing.seats, nowIso };
+    try {
+      await env.DB.batch([
+        ...claimStatements(env, args.resources, claim),
+        env.DB.prepare(
+          `UPDATE seat_holds
+           SET status = 'paid', released_reason = NULL, updated_at = ?4
+           WHERE booking_reference = ?2
+             AND (
+               (status = 'held' AND expires_at > ?4)
+               OR (
+                 status IN ('held', 'released')
+                 AND ?5 - (
+                   SELECT COALESCE(SUM(s2.seats), 0) FROM seat_holds s2
+                   WHERE s2.departure_id = seat_holds.departure_id
+                     AND s2.booking_reference <> seat_holds.booking_reference
+                     AND (s2.status = 'paid' OR (s2.status = 'held' AND s2.expires_at > ?4))
+                 ) >= seat_holds.seats
+               )
+             )
+             AND ${claimsCoverSql("?6")}`,
+        ).bind(claim.departureId, args.bookingReference, claim.seats, nowIso, args.capacity, guideThreshold(args.resources)),
+        ...guardStatements(env, args.bookingReference, true),
+        allocationStatement(env, { bookingReference: args.bookingReference }, args.now),
+      ]);
+      return "paid";
+    } catch (err) {
+      if (!isGuardAbort(err)) throw err;
+      const hold = await getHold(env, args.bookingReference);
+      return hold?.status === "paid" ? "already_paid" : "no_inventory";
+    }
+  }
   const [result] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE seat_holds
@@ -252,6 +348,11 @@ export async function forcePaidHold(
   ]);
 }
 
+/** Frees the vehicle/guide claims a release no longer needs (and swaps a now-oversized Sprinter back). */
+function claimCleanup(env: DbEnv, bookingReference: string, nowIso: string): D1PreparedStatement[] {
+  return [dropLapsedClaimsStatement(env, nowIso, null), downgradeVehicleStatement(env, nowIso, bookingReference)];
+}
+
 /** Releases an unpaid hold (checkout expired/abandoned/replaced). Paid holds are untouched. */
 export async function releaseUnpaidHold(env: DbEnv, bookingReference: string, reason: string, now = new Date()): Promise<boolean> {
   const [result] = await env.DB.batch([
@@ -260,6 +361,7 @@ export async function releaseUnpaidHold(env: DbEnv, bookingReference: string, re
        WHERE booking_reference = ? AND status = 'held'`,
     ).bind(reason, now.toISOString(), bookingReference),
     allocationStatement(env, { bookingReference }, now),
+    ...claimCleanup(env, bookingReference, now.toISOString()),
   ]);
   return (result?.meta.changes ?? 0) > 0;
 }
@@ -272,6 +374,7 @@ export async function releaseSeats(env: DbEnv, bookingReference: string, reason:
        WHERE booking_reference = ? AND status IN ('held', 'paid')`,
     ).bind(reason, now.toISOString(), bookingReference),
     allocationStatement(env, { bookingReference }, now),
+    ...claimCleanup(env, bookingReference, now.toISOString()),
   ]);
   return (result?.meta.changes ?? 0) > 0;
 }
@@ -286,6 +389,7 @@ export async function sweepExpiredHolds(env: DbEnv, now = new Date()): Promise<s
        RETURNING booking_reference`,
     ).bind(nowIso, nowIso),
     allocationStatement(env, { all: true }, now),
+    dropLapsedClaimsStatement(env, nowIso, null),
   ]);
   return ((result?.results ?? []) as Array<{ booking_reference: string }>).map((r) => r.booking_reference);
 }
@@ -299,6 +403,9 @@ export type DeparturePaidSummary = {
   confirmedBookings: number;
   /** Sum of amounts paid on those bookings (cents). */
   revenueCents: number;
+  adults: number;
+  children: number;
+  infants: number;
 };
 
 const ACTIVE_PAID_STATUSES = "('requested', 'supplier_confirmation_pending', 'confirmed', 'action_required')";
@@ -309,18 +416,24 @@ export async function departurePaidSummary(env: DbEnv, departureId: string): Pro
             COALESCE(SUM(adults + children + infants), 0) AS paid_seats,
             COALESCE(SUM(adults + children + infants), 0) AS occupied,
             COALESCE(SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END), 0) AS confirmed,
-            COALESCE(SUM(amount_total_cents), 0) AS revenue
+            COALESCE(SUM(amount_total_cents), 0) AS revenue,
+            COALESCE(SUM(adults), 0) AS adults,
+            COALESCE(SUM(children), 0) AS children,
+            COALESCE(SUM(infants), 0) AS infants
      FROM bookings
      WHERE departure_id = ? AND payment_status = 'paid' AND status IN ${ACTIVE_PAID_STATUSES}`,
   )
     .bind(departureId)
-    .first<{ bookings: number; paid_seats: number; occupied: number; confirmed: number; revenue: number }>();
+    .first<{ bookings: number; paid_seats: number; occupied: number; confirmed: number; revenue: number; adults: number; children: number; infants: number }>();
   return {
     paidBookings: Number(row?.bookings ?? 0),
     paidSeats: Number(row?.paid_seats ?? 0),
     occupiedSeats: Number(row?.occupied ?? 0),
     confirmedBookings: Number(row?.confirmed ?? 0),
     revenueCents: Number(row?.revenue ?? 0),
+    adults: Number(row?.adults ?? 0),
+    children: Number(row?.children ?? 0),
+    infants: Number(row?.infants ?? 0),
   };
 }
 

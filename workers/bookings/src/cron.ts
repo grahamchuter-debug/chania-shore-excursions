@@ -1,7 +1,6 @@
 import { creteToday, minimumPaidSeatsFor, operateDecisionTime, saleCutoff } from "../../../shared/world-booking/departures";
-import { APTERA_PRODUCT_ID } from "../../../shared/destinations/chania-products";
 import { raiseOpsAlert } from "./alerts";
-import { scheduledProduct } from "./catalogue";
+import { scheduledProducts } from "./catalogue";
 import { getBookingByReference, retireUnpaidBooking, updateBookingState } from "./db";
 import { deliverPendingOutbox } from "./email";
 import { activePaidBookingRefs, departurePaidSummary, sweepExpiredHolds } from "./inventory";
@@ -39,47 +38,47 @@ export async function checkMinimumsAtCutoff(
   env: Env,
   now = new Date(),
 ): Promise<{ belowMinimum: string[]; awaitingConfirmation: string[] }> {
-  const scheduled = scheduledProduct(env, APTERA_PRODUCT_ID);
   const belowMinimum: string[] = [];
   const awaitingConfirmation: string[] = [];
-  if (!scheduled) return { belowMinimum, awaitingConfirmation };
   const today = creteToday(now);
 
-  for (const departure of scheduled.departures) {
-    if (departure.date < today) continue;
-    const decisionDue = now.getTime() >= operateDecisionTime(departure, scheduled.commercials).getTime();
-    const cutoffReached = now.getTime() >= saleCutoff(departure, scheduled.commercials, false).getTime();
-    if (!decisionDue && !cutoffReached) continue;
-    const summary = await departurePaidSummary(env, departure.id);
-    if (summary.paidBookings === 0 || summary.confirmedBookings > 0) continue;
+  for (const scheduled of scheduledProducts(env)) {
+    for (const departure of scheduled.departures) {
+      if (departure.date < today) continue;
+      const decisionDue = now.getTime() >= operateDecisionTime(departure, scheduled.commercials).getTime();
+      const cutoffReached = now.getTime() >= saleCutoff(departure, scheduled.commercials, false).getTime();
+      if (!decisionDue && !cutoffReached) continue;
+      const summary = await departurePaidSummary(env, departure.id);
+      if (summary.paidBookings === 0 || summary.confirmedBookings > 0) continue;
 
-    const minimum = minimumPaidSeatsFor(departure, scheduled.commercials);
-    const refs = await activePaidBookingRefs(env, departure.id);
-    if (summary.paidSeats < minimum) {
-      belowMinimum.push(departure.id);
-      for (const ref of refs) {
-        const booking = await getBookingByReference(env, ref);
-        if (!booking || booking.status === "action_required" || booking.status === "confirmed") continue;
-        await updateBookingState(env, ref, { status: "action_required", action_reason: "minimum_not_met_at_cutoff" });
+      const minimum = minimumPaidSeatsFor(departure, scheduled.commercials);
+      const refs = await activePaidBookingRefs(env, departure.id);
+      if (summary.paidSeats < minimum) {
+        belowMinimum.push(departure.id);
+        for (const ref of refs) {
+          const booking = await getBookingByReference(env, ref);
+          if (!booking || booking.status === "action_required" || booking.status === "confirmed") continue;
+          await updateBookingState(env, ref, { status: "action_required", action_reason: "minimum_not_met_at_cutoff" });
+        }
+        await raiseOpsAlert(env, {
+          kind: "minimum_not_met_at_cutoff",
+          severity: "critical",
+          message: `${scheduled.product.name}, ${departure.date} (${departure.shipName}): ${summary.paidSeats} paying passengers, minimum ${minimum}. Run/cancel decision due now: run it anyway, or decline each booking to refund in full (${refs.join(", ")}).`,
+          dedupeKey: `minimum_not_met:${departure.id}`,
+          departureId: departure.id,
+          detail: { paidSeats: summary.paidSeats, minimum, bookings: refs },
+        });
+      } else if (cutoffReached) {
+        awaitingConfirmation.push(departure.id);
+        await raiseOpsAlert(env, {
+          kind: "cutoff_reached_unconfirmed",
+          severity: "warning",
+          message: `${scheduled.product.name}, ${departure.date} (${departure.shipName}) has ${summary.paidSeats} paying passengers (minimum ${minimum}) and reached the supplier cutoff without a confirmed booking. Confirm vehicle and guide with the supplier now.`,
+          dedupeKey: `cutoff_unconfirmed:${departure.id}`,
+          departureId: departure.id,
+          detail: { paidSeats: summary.paidSeats, minimum, bookings: refs },
+        });
       }
-      await raiseOpsAlert(env, {
-        kind: "minimum_not_met_at_cutoff",
-        severity: "critical",
-        message: `${departure.date} (${departure.shipName}): ${summary.paidSeats} paying passengers, minimum ${minimum}. Run/cancel decision due now: run it anyway, or decline each booking to refund in full (${refs.join(", ")}).`,
-        dedupeKey: `minimum_not_met:${departure.id}`,
-        departureId: departure.id,
-        detail: { paidSeats: summary.paidSeats, minimum, bookings: refs },
-      });
-    } else if (cutoffReached) {
-      awaitingConfirmation.push(departure.id);
-      await raiseOpsAlert(env, {
-        kind: "cutoff_reached_unconfirmed",
-        severity: "warning",
-        message: `${departure.date} (${departure.shipName}) has ${summary.paidSeats} paying passengers (minimum ${minimum}) and reached the supplier cutoff without a confirmed booking. Confirm vehicle and guide with the supplier now.`,
-        dedupeKey: `cutoff_unconfirmed:${departure.id}`,
-        departureId: departure.id,
-        detail: { paidSeats: summary.paidSeats, minimum, bookings: refs },
-      });
     }
   }
   return { belowMinimum, awaitingConfirmation };

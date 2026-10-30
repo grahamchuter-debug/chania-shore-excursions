@@ -39,7 +39,13 @@ export type VehicleAvailability = {
   sprinter19: "manual_only";
 };
 
-export type GuideStatus = "unconfirmed" | "reserved" | "confirmed";
+/** "not_required" = driver-led product (no licensed guiding is promised). */
+export type GuideStatus = "unconfirmed" | "reserved" | "confirmed" | "not_required";
+
+/** Minutes from ship arrival until a tour can start (disembarkation). */
+export const DISEMBARK_MINUTES = 45;
+/** Conservative return: back at the pier 60 minutes before all-aboard, which is 60 minutes before sailing. */
+export const CONSERVATIVE_RETURN_MINUTES = 120;
 
 export type ScheduleCrossCheck =
   | { status: "match"; note?: string }
@@ -81,6 +87,12 @@ export type DepartureConfig = {
   minimumPaidSeats?: number;
   /** Staging-only rows used to exercise checkout. Never available outside Stripe TEST mode. */
   testOnly?: boolean;
+  /** "reserve" dates stay in the supplier list but are never shown or sold until promoted to "core". */
+  planStatus?: "core" | "reserve";
+  /** Site or venue opening on this date. "to_verify" keeps the departure unsellable. */
+  opening?: { status: "published_pattern" | "to_verify"; note: string };
+  /** Supplier resource pool (vehicles and guides) this departure draws from; defaults to its date. */
+  resourcePool?: string;
 };
 
 export type DepartureCommercials = {
@@ -98,15 +110,24 @@ export type DepartureCommercials = {
   /** Weekdays (0 = Sunday) on which the product cannot run, e.g. site closed on Tuesdays. */
   closedWeekdays: readonly number[];
   closedWeekdayReason: string;
+  /** Conservative tour length in minutes, checked against each call's return buffer. */
+  tourDurationMinutes?: number;
+  /** "provisional" keeps real departures unsellable until the supplier confirms the timed itinerary. */
+  itineraryStatus?: "supplier_stated" | "provisional";
 };
 
 export type SaleBlockCode =
   | "TEST_ONLY"
   | "CLOSED_WEEKDAY"
+  | "RESERVE_DATE"
+  | "OPENING_TO_VERIFY"
+  | "RETURN_BUFFER"
   | "PAST_DATE"
   | "PAST_CUTOFF"
+  | "ITINERARY_NOT_CONFIRMED"
   | "VEHICLE_NOT_CONFIRMED"
   | "GUIDE_NOT_CONFIRMED"
+  | "RESOURCES_UNAVAILABLE"
   | "NOT_APPROVED_FOR_SALE"
   | "PRICE_NOT_APPROVED"
   | "BOOKINGS_CLOSED";
@@ -198,6 +219,20 @@ export function saleCutoff(
   return new Date(start.getTime() - hours * 3_600_000);
 }
 
+function minutesOf(time: string): number {
+  const [hh, mm] = time.split(":").map(Number);
+  return hh * 60 + mm;
+}
+
+/**
+ * Minutes to spare when the tour starts DISEMBARK_MINUTES after arrival, lasts `durationMinutes`
+ * and must end CONSERVATIVE_RETURN_MINUTES before the ship sails. Negative = does not fit.
+ */
+export function returnBufferMinutes(departure: DepartureConfig, durationMinutes: number): number {
+  const end = minutesOf(departure.portArrival) + DISEMBARK_MINUTES + durationMinutes;
+  return minutesOf(departure.portDeparture) - CONSERVATIVE_RETURN_MINUTES - end;
+}
+
 /** Instant at which a below-minimum departure must be run or cancelled (full refund). */
 export function operateDecisionTime(departure: DepartureConfig, commercials: DepartureCommercials): Date {
   const start = creteLocalToUtc(departure.date, departure.portArrival);
@@ -227,11 +262,23 @@ export function departureSaleBlock(input: {
   if (commercials.closedWeekdays.includes(weekdayOf(departure.date))) {
     return { code: "CLOSED_WEEKDAY", message: commercials.closedWeekdayReason };
   }
+  if (departure.planStatus === "reserve") {
+    return { code: "RESERVE_DATE", message: "This date is not open for booking." };
+  }
+  if (departure.opening?.status === "to_verify") {
+    return { code: "OPENING_TO_VERIFY", message: "This departure is not open for booking yet." };
+  }
+  if (commercials.tourDurationMinutes != null && returnBufferMinutes(departure, commercials.tourDurationMinutes) < 0) {
+    return { code: "RETURN_BUFFER", message: "This ship's time in port is too short for this excursion." };
+  }
   if (departure.date < creteToday(now)) {
     return { code: "PAST_DATE", message: "This departure date has passed." };
   }
   if (now.getTime() >= saleCutoff(departure, commercials, Boolean(input.operating)).getTime()) {
     return { code: "PAST_CUTOFF", message: "Online booking has closed for this departure." };
+  }
+  if (commercials.itineraryStatus === "provisional" && !departure.testOnly) {
+    return { code: "ITINERARY_NOT_CONFIRMED", message: "This departure is not open for booking yet." };
   }
   if (departureCapacity(departure) < 1) {
     return {
@@ -239,7 +286,8 @@ export function departureSaleBlock(input: {
       message: "This departure is not open for booking yet — our local partner has not confirmed a vehicle.",
     };
   }
-  if (departure.supplier.guide !== "confirmed" || !departure.supplier.guideReservationVerified) {
+  const guide = departure.supplier.guide;
+  if (guide !== "not_required" && (guide !== "confirmed" || !departure.supplier.guideReservationVerified)) {
     return { code: "GUIDE_NOT_CONFIRMED", message: "This departure is not open for booking yet." };
   }
   if (!departure.sellable.approved) {

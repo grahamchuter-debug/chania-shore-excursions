@@ -16,9 +16,9 @@ import {
   type DepartureConfig,
   type VehicleKey,
 } from "../../../shared/world-booking/departures";
-import { APTERA_PRODUCT_ID } from "../../../shared/destinations/chania-products";
 import { raiseOpsAlert } from "./alerts";
-import { findDeparture, scheduledProduct, type CatalogueEnv } from "./catalogue";
+import { findDeparture, scheduledProducts, type CatalogueEnv } from "./catalogue";
+import { warningHoursFor } from "./channels";
 import {
   departurePaidSummary,
   getAllocation,
@@ -29,6 +29,24 @@ import {
 
 type VehicleEnv = CatalogueEnv & { DB: D1Database; SUPPLIER_COSTS_JSON?: string; OPS_ALERT_EMAIL?: string };
 
+/** Per-product private costs. Per-guest amounts are what WE pay (admissions, tastings) by age band. */
+export type ProductCosts = {
+  guideCents: number;
+  /** Occupied seats from which the guide is needed (1 = always; 10 = Falassarna English-speaking guide). */
+  guideFromSeats: number;
+  perAdultCents: number;
+  perChildCents: number;
+  perInfantCents: number;
+};
+
+/** Private channel economics (never public): retail and net per product, commission %, and whether verified. */
+export type ChannelEconomics = {
+  status: "verified" | "assumed";
+  commissionPercent: number;
+  retailCents: Record<string, number>;
+  netCents: Record<string, number>;
+};
+
 export type SupplierCosts = {
   currency: string;
   vehicleCents: Record<VehicleKey, number>;
@@ -37,10 +55,79 @@ export type SupplierCosts = {
   tastingCentsPerSeat: number;
   stripeFeePercent: number;
   stripeFeeFixedCents: number;
+  products: Record<string, ProductCosts>;
+  channels: Record<string, ChannelEconomics>;
 };
+
+export type PartyCounts = { adults: number; children: number; infants: number };
 
 function nonNegativeInt(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function parseProducts(raw: unknown): Record<string, ProductCosts> {
+  const out: Record<string, ProductCosts> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [id, value] of Object.entries(raw as Record<string, Record<string, unknown>>)) {
+    const guideCents = nonNegativeInt(value?.guideCents);
+    const guideFromSeats = nonNegativeInt(value?.guideFromSeats);
+    if (guideCents == null || guideFromSeats == null) continue;
+    out[id] = {
+      guideCents,
+      guideFromSeats: Math.max(1, guideFromSeats),
+      perAdultCents: nonNegativeInt(value.perAdultCents) ?? 0,
+      perChildCents: nonNegativeInt(value.perChildCents) ?? 0,
+      perInfantCents: nonNegativeInt(value.perInfantCents) ?? 0,
+    };
+  }
+  return out;
+}
+
+function centsMap(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const n = nonNegativeInt(v);
+    if (n != null) out[k] = n;
+  }
+  return out;
+}
+
+function parseChannels(raw: unknown): Record<string, ChannelEconomics> {
+  const out: Record<string, ChannelEconomics> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [id, value] of Object.entries(raw as Record<string, Record<string, unknown>>)) {
+    const pct = value?.commissionPercent;
+    if (typeof pct !== "number" || pct < 0 || pct >= 100) continue;
+    out[id] = {
+      status: value.status === "verified" ? "verified" : "assumed",
+      commissionPercent: pct,
+      retailCents: centsMap(value.retailCents),
+      netCents: centsMap(value.netCents),
+    };
+  }
+  return out;
+}
+
+/** Costs for one product; falls back to the flat (Aptera) fields for older secrets. */
+export function productCosts(costs: SupplierCosts, productId: string): ProductCosts {
+  return (
+    costs.products[productId] ?? {
+      guideCents: costs.guideCents,
+      guideFromSeats: 1,
+      perAdultCents: costs.admissionCentsPerSeat + costs.tastingCentsPerSeat,
+      perChildCents: costs.admissionCentsPerSeat + costs.tastingCentsPerSeat,
+      perInfantCents: costs.admissionCentsPerSeat + costs.tastingCentsPerSeat,
+    }
+  );
+}
+
+/** Supplier cost of a departure for a product: vehicle + guide when needed + per-guest admissions/tastings. */
+export function productDepartureCostCents(costs: SupplierCosts, productId: string, vehicle: VehicleKey, party: PartyCounts): number {
+  const p = productCosts(costs, productId);
+  const seats = party.adults + party.children + party.infants;
+  const guide = seats >= p.guideFromSeats ? p.guideCents : 0;
+  return costs.vehicleCents[vehicle] + guide + p.perAdultCents * party.adults + p.perChildCents * party.children + p.perInfantCents * party.infants;
 }
 
 /** Parses the private cost model. Returns null (and never throws) when it is missing or malformed. */
@@ -67,6 +154,8 @@ export function supplierCosts(env: { SUPPLIER_COSTS_JSON?: string }): SupplierCo
       tastingCentsPerSeat: nonNegativeInt(parsed.tastingCentsPerSeat) ?? 0,
       stripeFeePercent: percent,
       stripeFeeFixedCents: fixed,
+      products: parseProducts(parsed.products),
+      channels: parseChannels(parsed.channels),
     };
   } catch {
     return null;
@@ -86,7 +175,7 @@ export type DepartureProjection = {
 };
 
 /** Projected gross profit for the paid bookings on a departure, using the vehicle they need. */
-export function projectDeparture(summary: DeparturePaidSummary, costs: SupplierCosts | null): DepartureProjection {
+export function projectDeparture(summary: DeparturePaidSummary, costs: SupplierCosts | null, productId?: string): DepartureProjection {
   const vehicle = vehicleForSeats(summary.paidSeats);
   const stripeFeesCents = costs
     ? Math.round((summary.revenueCents * costs.stripeFeePercent) / 100) + costs.stripeFeeFixedCents * summary.paidBookings
@@ -94,7 +183,9 @@ export function projectDeparture(summary: DeparturePaidSummary, costs: SupplierC
   if (!costs || !vehicle) {
     return { vehicle, revenueCents: summary.revenueCents, stripeFeesCents, supplierCostCents: null, grossProfitCents: null };
   }
-  const supplierCostCents = departureCostCents(costs, vehicle, summary.paidSeats);
+  const supplierCostCents = productId
+    ? productDepartureCostCents(costs, productId, vehicle, { adults: summary.adults, children: summary.children, infants: summary.infants })
+    : departureCostCents(costs, vehicle, summary.paidSeats);
   return {
     vehicle,
     revenueCents: summary.revenueCents,
@@ -154,60 +245,61 @@ export type ViabilityReport = { belowMinimum: string[]; projectedLoss: string[];
  */
 export async function checkDepartureViability(env: VehicleEnv, now = new Date()): Promise<ViabilityReport> {
   const report: ViabilityReport = { belowMinimum: [], projectedLoss: [], sprinterUnconfirmed: [] };
-  const scheduled = scheduledProduct(env, APTERA_PRODUCT_ID);
-  if (!scheduled) return report;
   const costs = supplierCosts(env);
   const today = creteToday(now);
 
-  for (const departure of scheduled.departures) {
-    if (departure.date < today) continue;
-    const arrival = creteLocalToUtc(departure.date, departure.portArrival).getTime();
-    if (now.getTime() >= arrival) continue;
-    const allocation = await getAllocation(env, departure.id);
-    const occupied = allocation?.occupied_seats ?? 0;
+  for (const scheduled of scheduledProducts(env)) {
+    const warningHours = warningHoursFor(scheduled.commercials);
+    for (const departure of scheduled.departures) {
+      if (departure.date < today) continue;
+      const arrival = creteLocalToUtc(departure.date, departure.portArrival).getTime();
+      if (now.getTime() >= arrival) continue;
+      const allocation = await getAllocation(env, departure.id);
+      const occupied = allocation?.occupied_seats ?? 0;
 
-    if (occupied > VEHICLE_SEATS.minivan6 && !sprinterConfirmed(departure)) {
-      report.sprinterUnconfirmed.push(departure.id);
-      await raiseOpsAlert(env, {
-        kind: "sprinter_not_confirmed",
-        severity: "critical",
-        message: `${departure.date} (${departure.shipName}) has ${occupied} seats taken but the 10-seat Sprinter is not confirmed for this date. Secure the Sprinter with the supplier or decline bookings above 6 (full refund).`,
-        dedupeKey: `sprinter_unconfirmed:${departure.id}:${occupied}`,
-        departureId: departure.id,
-        detail: { occupiedSeats: occupied, sprinter10: departure.supplier.vehicles.sprinter10 },
-      });
-    }
+      if (occupied > VEHICLE_SEATS.minivan6 && !sprinterConfirmed(departure)) {
+        report.sprinterUnconfirmed.push(departure.id);
+        await raiseOpsAlert(env, {
+          kind: "sprinter_not_confirmed",
+          severity: "critical",
+          message: `${departure.date} (${departure.shipName}) has ${occupied} seats taken but the 10-seat Sprinter is not confirmed for this date. Secure the Sprinter with the supplier or decline bookings above 6 (full refund).`,
+          dedupeKey: `sprinter_unconfirmed:${departure.id}:${occupied}`,
+          departureId: departure.id,
+          detail: { occupiedSeats: occupied, sprinter10: departure.supplier.vehicles.sprinter10 },
+        });
+      }
 
-    const windows = scheduled.commercials.earlyWarningHours.filter((h) => now.getTime() >= arrival - h * 3_600_000);
-    if (!windows.length) continue;
-    const window = Math.min(...windows);
-    const summary = await departurePaidSummary(env, departure.id);
-    if (summary.paidBookings === 0) continue;
+      const windows = warningHours.filter((w) => now.getTime() >= arrival - w.hours * 3_600_000);
+      if (!windows.length) continue;
+      const window = windows.reduce((a, b) => (b.hours < a.hours ? b : a));
+      const summary = await departurePaidSummary(env, departure.id);
+      if (summary.paidBookings === 0) continue;
 
-    const minimum = minimumPaidSeatsFor(departure, scheduled.commercials);
-    if (summary.paidSeats < minimum) {
-      report.belowMinimum.push(departure.id);
-      await raiseOpsAlert(env, {
-        kind: "below_minimum_warning",
-        severity: "warning",
-        message: `T-${window}h: ${departure.date} (${departure.shipName}) has ${summary.paidSeats} paying passengers, minimum ${minimum}. The run/cancel decision is due ${scheduled.commercials.operateDecisionHours}h before arrival. Nothing has been cancelled.`,
-        dedupeKey: `below_minimum_warning:${departure.id}:T-${window}h`,
-        departureId: departure.id,
-        detail: { paidSeats: summary.paidSeats, minimum, windowHours: window },
-      });
-    }
+      const minimum = minimumPaidSeatsFor(departure, scheduled.commercials);
+      if (summary.paidSeats < minimum) {
+        report.belowMinimum.push(departure.id);
+        await raiseOpsAlert(env, {
+          kind: "below_minimum_warning",
+          severity: "warning",
+          message: `T-${window.hours}h (${window.reason}): ${scheduled.product.name}, ${departure.date} (${departure.shipName}) has ${summary.paidSeats} paying passengers, minimum ${minimum}. The run/cancel decision is due ${scheduled.commercials.operateDecisionHours}h before arrival. Nothing has been cancelled.`,
+          dedupeKey: `below_minimum_warning:${departure.id}:T-${window.hours}h`,
+          departureId: departure.id,
+          detail: { paidSeats: summary.paidSeats, minimum, windowHours: window.hours, reason: window.reason },
+        });
+      }
 
-    const projection = projectDeparture(summary, costs);
-    if (projection.grossProfitCents != null && projection.grossProfitCents < 0) {
-      report.projectedLoss.push(departure.id);
-      await raiseOpsAlert(env, {
-        kind: "projected_loss",
-        severity: "warning",
-        message: `T-${window}h: ${departure.date} (${departure.shipName}) projects a loss of ${eur(-projection.grossProfitCents)} on the ${label(projection.vehicle)} (${summary.paidSeats} paying, revenue ${eur(projection.revenueCents)}, est. Stripe ${eur(projection.stripeFeesCents)}, supplier ${eur(projection.supplierCostCents ?? 0)}). Alert only.`,
-        dedupeKey: `projected_loss:${departure.id}:T-${window}h`,
-        departureId: departure.id,
-        detail: { ...projection, windowHours: window },
-      });
+      const projection = projectDeparture(summary, costs, scheduled.product.id);
+      if (projection.grossProfitCents != null && projection.grossProfitCents < 0) {
+        report.projectedLoss.push(departure.id);
+        await raiseOpsAlert(env, {
+          kind: "projected_loss",
+          severity: "warning",
+          message: `T-${window.hours}h: ${scheduled.product.name}, ${departure.date} (${departure.shipName}) projects a loss of ${eur(-projection.grossProfitCents)} on the ${label(projection.vehicle)} (${summary.paidSeats} paying, revenue ${eur(projection.revenueCents)}, est. Stripe ${eur(projection.stripeFeesCents)}, supplier incl. guide/admissions/tastings ${eur(projection.supplierCostCents ?? 0)}). Alert only.`,
+          dedupeKey: `projected_loss:${departure.id}:T-${window.hours}h`,
+          departureId: departure.id,
+          detail: { ...projection, windowHours: window.hours },
+        });
+      }
     }
   }
   return report;

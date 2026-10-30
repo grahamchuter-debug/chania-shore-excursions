@@ -76,20 +76,27 @@ export function createSqliteD1(): SqliteD1 {
   for (const file of readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort()) {
     db.exec(readFileSync(path.join(MIGRATIONS_DIR, file), "utf8"));
   }
+  // D1 runs each batch as one transaction, one at a time; chain them so concurrent callers queue too.
+  let queue: Promise<unknown> = Promise.resolve();
+  const runBatch = async (statements: Statement[]) => {
+    db.exec("BEGIN");
+    try {
+      const results = [];
+      for (const s of statements) results.push(await s.run());
+      db.exec("COMMIT");
+      return results;
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  };
   const d1 = {
     sqlite: db,
     prepare: (sql: string) => new Statement(db, sql),
-    batch: async (statements: Statement[]) => {
-      db.exec("BEGIN");
-      try {
-        const results = [];
-        for (const s of statements) results.push(await s.run());
-        db.exec("COMMIT");
-        return results;
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
+    batch: (statements: Statement[]) => {
+      const next = queue.then(() => runBatch(statements));
+      queue = next.catch(() => undefined);
+      return next;
     },
     exec: async (sql: string) => {
       db.exec(sql);

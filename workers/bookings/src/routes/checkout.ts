@@ -10,7 +10,7 @@ import {
 } from "../../../../shared/world-booking";
 import type { BookableProductConfig, BookingQuote } from "../../../../shared/world-booking/types";
 import type { DepartureConfig } from "../../../../shared/world-booking/departures";
-import { allowUnapprovedPriceInTest, scheduledProduct, workerRuntime } from "../catalogue";
+import { allowUnapprovedPriceInTest, claimContext, scheduledProduct, workerRuntime } from "../catalogue";
 import { invalidCheckoutInputBody, readCheckoutInput, type ScheduledCheckoutInput } from "../checkout-input";
 import { jsonResponse } from "../cors";
 import {
@@ -21,7 +21,8 @@ import {
   retireUnpaidBooking,
   updateBookingStripeIds,
 } from "../db";
-import { acquireSeats, departurePaidSummary, releaseUnpaidHold, seatsRemaining } from "../inventory";
+import { acquireSeats, departurePaidSummary, releaseUnpaidHold, seatsRemaining, seatsTaken } from "../inventory";
+import { resourcesUnavailable, sellableSeatCap } from "../capacity";
 import { bookingsAreEnabled, liveCheckoutBlock } from "../live-gate";
 import { createStripe } from "../stripe";
 import { assertStripeTestSecret, StripeModeError } from "../stripe-guard";
@@ -73,11 +74,17 @@ export function validateChildrenAges(product: BookableProductConfig, children: n
   return null;
 }
 
+function bandLabel(product: BookableProductConfig, id: "child" | "infant", fallback: string): string {
+  const band = product.ageBands.find((b) => b.id === id);
+  if (!band) return fallback;
+  return id === "infant" ? `Infant seat (under ${(band.maxAge ?? 1) + 1})` : `Child (${band.minAge}–${band.maxAge})`;
+}
+
 function lineItems(product: BookableProductConfig, quote: BookingQuote, description: string) {
   const bands = [
     { key: "adults" as const, label: "Adult" },
-    { key: "children" as const, label: "Child (2–11)" },
-    { key: "infants" as const, label: "Infant seat (under 2)" },
+    { key: "children" as const, label: bandLabel(product, "child", "Child (2–11)") },
+    { key: "infants" as const, label: bandLabel(product, "infant", "Infant seat (under 2)") },
   ];
   return bands
     .filter((band) => quote.breakdown[band.key].count > 0 && (quote.breakdown[band.key].unitMajor ?? 0) > 0)
@@ -147,7 +154,7 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   if (!scheduled || scheduled.product.bookingMode !== "request") {
     return jsonResponse({ ok: false, code: "UNKNOWN_PRODUCT", message: "This excursion cannot be booked here." }, 400);
   }
-  const { product, commercials } = scheduled;
+  const { product, commercials, tour } = scheduled;
 
   if (paymentsMode === "live") {
     const block = liveCheckoutBlock(env, product);
@@ -177,12 +184,15 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   const agesError = validateChildrenAges(product, body.guests.children, body.childrenAges);
   if (agesError) return jsonResponse({ ok: false, code: "CHILDREN_AGES", message: agesError }, 400);
   const ack = body.acknowledgements;
-  if (!ack.request || !ack.minimumNumbers || !ack.admissionExcluded) {
+  const admissionAckMissing = tour.inclusions.paidOnSite && !ack.admissionExcluded;
+  if (!ack.request || !ack.minimumNumbers || admissionAckMissing) {
     return jsonResponse(
       {
         ok: false,
         code: "CONSENT",
-        message: "Please confirm you understand this is a request that depends on minimum numbers and supplier confirmation, and that site admission is paid separately.",
+        message: tour.inclusions.paidOnSite
+          ? "Please confirm you understand this is a request that depends on minimum numbers and supplier confirmation, and that site admission is paid separately."
+          : "Please confirm you understand this is a request that depends on minimum numbers and supplier confirmation.",
       },
       400,
     );
@@ -199,8 +209,14 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
 
   const seats = partySize(body.guests);
   const capacity = departureCapacity(departure);
-  if (seats > capacity) {
-    const left = await seatsRemaining(env, departure.id, capacity, now);
+  const resources = claimContext(tour, departure);
+  const sellable = await sellableSeatCap(env, tour, departure, now);
+  if (sellable < 1 && (await seatsTaken(env, departure.id, now)) === 0) {
+    const unavailable = resourcesUnavailable();
+    return jsonResponse({ ok: false, code: unavailable.code, message: `${unavailable.message} No payment was taken.` }, 409);
+  }
+  if (seats > sellable) {
+    const left = await seatsRemaining(env, departure.id, sellable, now);
     return jsonResponse(
       {
         ok: false,
@@ -342,10 +358,16 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
     capacity,
     expiresAt: holdExpiresAt,
     now,
+    resources,
   });
   if (!held) {
     await retireUnpaidBooking(env, reference, "cancelled", "sold_out_at_checkout");
-    const remaining = await seatsRemaining(env, departure.id, capacity, now);
+    const capNow = await sellableSeatCap(env, tour, departure, now);
+    if (capNow < 1 && (await seatsTaken(env, departure.id, now)) === 0) {
+      const unavailable = resourcesUnavailable();
+      return jsonResponse({ ok: false, code: unavailable.code, message: `${unavailable.message} No payment was taken.` }, 409);
+    }
+    const remaining = await seatsRemaining(env, departure.id, capNow, now);
     return jsonResponse(
       {
         ok: false,
