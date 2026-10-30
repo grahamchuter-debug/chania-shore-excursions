@@ -49,6 +49,7 @@ case "$BOOKING_PROFILE" in
     [[ -z "${CHANIA_BOOKING_LIVE_PRODUCTS:-}${CHANIA_BOOKING_LIVE_APPROVAL_FILE:-}" ]] || fail "booking-live variables are set; use BOOKING_PROFILE=booking-live or unset them"
     PREDEPLOY_ARGS=()
     RANKING_ARGS=()
+    COMPARE_ARGS=()
     ;;
   booking-live)
     [[ "$runtime" == "live" ]] || fail "BOOKING_PROFILE=booking-live needs NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=live"
@@ -61,6 +62,7 @@ case "$BOOKING_PROFILE" in
     " || fail "booking-live approval gate refused the build"
     PREDEPLOY_ARGS=(--profile=booking-live)
     RANKING_ARGS=(--booking-live)
+    COMPARE_ARGS=(--allow-added=/book/ancient-aptera-chania-old-town/,/book/ancient-aptera-chania-old-town/received/)
     ;;
   *) fail "BOOKING_PROFILE must be off or booking-live (got $BOOKING_PROFILE)" ;;
 esac
@@ -88,7 +90,7 @@ node scripts/credentials-scan.mjs out
 
 step "Diff against the live baseline"
 if [[ -n "${BASELINE_OUT:-}" ]]; then
-  node scripts/compare-out.mjs "$BASELINE_OUT" out
+  node scripts/compare-out.mjs "$BASELINE_OUT" out ${COMPARE_ARGS[@]+"${COMPARE_ARGS[@]}"}
 else
   echo "WARNING: BASELINE_OUT not set; no per-page diff against the live deployment."
 fi

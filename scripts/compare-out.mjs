@@ -2,18 +2,21 @@
 /**
  * Per-page comparison of two static exports (e.g. the production baseline and a new build).
  *
- *   node scripts/compare-out.mjs <baselineDir> [newDir=out]
+ *   node scripts/compare-out.mjs <baselineDir> [newDir=out] [--allow-added=/route/,/route/]
  *
  * Ignores build IDs, hashed chunk names and sitemap lastmod. Reports the HTML route set, sitemap URL
  * set, robots.txt, _headers and _redirects, then for every changed page which SEO elements changed
  * (title, meta description, canonical, robots, H1, JSON-LD types) and the visible-text differences.
- * Exits 1 if routes, sitemap URLs or robots.txt differ.
+ * Exits 1 if routes, sitemap URLs or robots.txt differ. --allow-added lists routes a reviewed profile may add
+ * (the booking-live profile adds the Ancient Aptera /book/ pages); any other added or removed route still fails.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractPage, htmlRoutes, sitemapUrls, textDiff } from "./lib/html-extract.mjs";
 
-const [baseDir, newDir = join(import.meta.dirname, "..", "out")] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const [baseDir, newDir = join(import.meta.dirname, "..", "out")] = argv.filter((a) => !a.startsWith("--"));
+const allowAdded = new Set((argv.find((a) => a.startsWith("--allow-added="))?.slice("--allow-added=".length) ?? "").split(",").filter(Boolean));
 if (!baseDir || !existsSync(baseDir) || !existsSync(newDir)) {
   console.error("usage: node scripts/compare-out.mjs <baselineDir> [newDir=out]");
   process.exit(2);
@@ -37,9 +40,10 @@ const newRoutes = htmlRoutes(newDir);
 const onlyBase = [...baseRoutes.keys()].filter((r) => !newRoutes.has(r));
 const onlyNew = [...newRoutes.keys()].filter((r) => !baseRoutes.has(r));
 out(`HTML routes: baseline ${baseRoutes.size}, new ${newRoutes.size}`);
+const unexpectedNew = onlyNew.filter((r) => !allowAdded.has(r));
+if (onlyBase.length || unexpectedNew.length) failures.push("HTML route set changed");
 if (onlyBase.length || onlyNew.length) {
-  failures.push("HTML route set changed");
-  out(`  removed: ${onlyBase.join(", ") || "none"}\n  added: ${onlyNew.join(", ") || "none"}`);
+  out(`  removed: ${onlyBase.join(", ") || "none"}\n  added: ${onlyNew.map((r) => (allowAdded.has(r) ? `${r} (allowed by profile)` : r)).join(", ") || "none"}`);
 }
 
 const smBase = sitemapUrls(read(baseDir, "sitemap.xml") ?? "");
