@@ -33,6 +33,12 @@ const WOW_A_TOUR_INBOX = "info@wowatour.com";
 
 export type RoutedRecipient = { to: string; redirectedFrom: string | null };
 
+/** Log-safe form of an address: first character and domain only. */
+export function maskEmail(address: string): string {
+  const at = address.lastIndexOf("@");
+  return at > 0 ? `${address[0]}***${address.slice(at)}` : "***";
+}
+
 /**
  * Outside live payments, mail may only reach Wow A Tour-controlled addresses: anything not on
  * the allowlist is redirected to EMAIL_TEST_REDIRECT. Customers and suppliers are never emailed
@@ -184,9 +190,9 @@ async function deliverOneRow(env: EmailEnv, row: EmailOutboxRow): Promise<void> 
           email_sink: true,
           kind: row.kind,
           bookingReference: row.booking_reference,
-          routedTo: routed.to,
+          routedTo: maskEmail(routed.to),
           redirected: Boolean(routed.redirectedFrom),
-          subject: routedSubject,
+          subject,
         }),
       );
       return;

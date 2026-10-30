@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { runScheduledJobs } from "../src/cron";
-import { deliverPendingOutbox, routeRecipient } from "../src/email";
+import { deliverPendingOutbox, maskEmail, routeRecipient } from "../src/email";
 import { setStripeFactoryForTests } from "../src/stripe";
 import { sanitizeAttribution } from "../src/checkout-input";
 import {
@@ -688,6 +688,19 @@ describe("email routing guard", () => {
     expect(routeRecipient(e, "customer@example.com")).toEqual({ to: "info@wowatour.com", redirectedFrom: "customer@example.com" });
     expect(routeRecipient(e, "bookings@ground-partner.example")).toEqual({ to: "info@wowatour.com", redirectedFrom: "bookings@ground-partner.example" });
     expect(routeRecipient(e, "INFO@wowatour.com")).toEqual({ to: "info@wowatour.com", redirectedFrom: null });
+  });
+
+  it("keeps full addresses out of the email log line", async () => {
+    expect(maskEmail("cardholder@example.com")).toBe("c***@example.com");
+    expect(maskEmail("not-an-address")).toBe("***");
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const res = await checkout(body());
+    await payFor(res.json.sessionId);
+    await deliverPendingOutbox(env);
+    const lines = info.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("email_sink"));
+    info.mockRestore();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line).not.toMatch(/cardholder@example\.com|info@wowatour\.com/);
   });
 
   it("never redirects to an address outside the allowlist, even if misconfigured", () => {
