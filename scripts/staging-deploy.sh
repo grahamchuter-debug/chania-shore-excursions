@@ -10,6 +10,10 @@
 #   STAGING_BOOKINGS_API  staging bookings Worker URL (default https://chania-bookings-staging.dark-violet-8d91.workers.dev)
 #   STAGING_ENQUIRY_ENDPOINT  enquiry endpoint baked into the preview (default "disabled": the form sends nothing;
 #                         the production wowatour-enquiries service is refused)
+#   STAGING_PROFILE       test (default): booking runtime "test", every product, TEST departures shown;
+#                         booking-live-rehearsal: the production booking-live build (Ancient Aptera only, runtime
+#                         "live") pointed at the staging Worker, with a throwaway rehearsal approval that the
+#                         production gate refuses. Both use Cloudflare's always-pass Turnstile TEST site key.
 #
 # The preview URL is https://<STAGING_BRANCH>.chania-shore-excursions.pages.dev, which _headers
 # serves with X-Robots-Tag: noindex.
@@ -41,22 +45,60 @@ npx eslint
 npm run typecheck
 npm test
 
-step "Build (booking runtime: test)"
-NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=test \
-NEXT_PUBLIC_BOOKINGS_API_URL="$STAGING_BOOKINGS_API" \
-NEXT_PUBLIC_ENQUIRY_ENDPOINT="$STAGING_ENQUIRY_ENDPOINT" \
-ALLOW_NON_PRODUCTION_BOOKING_BUILD=1 \
-  npm run build
+STAGING_PROFILE="${STAGING_PROFILE:-test}"
+TURNSTILE_TEST_SITE_KEY="1x00000000000000000000AA"
+case "$STAGING_PROFILE" in
+  test)
+    step "Build (booking runtime: test)"
+    NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=test \
+    NEXT_PUBLIC_BOOKINGS_API_URL="$STAGING_BOOKINGS_API" \
+    NEXT_PUBLIC_ENQUIRY_ENDPOINT="$STAGING_ENQUIRY_ENDPOINT" \
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY="$TURNSTILE_TEST_SITE_KEY" \
+    ALLOW_NON_PRODUCTION_BOOKING_BUILD=1 \
+      npm run build
 
-step "Output checks (staging)"
-node scripts/seo-qa.mjs
-node scripts/predeploy-checks.mjs out --target=staging
-node scripts/ranking-check.mjs check out --allow-booking-module
-node scripts/cost-leak-check.mjs out
+    step "Output checks (staging)"
+    node scripts/seo-qa.mjs
+    node scripts/predeploy-checks.mjs out --target=staging
+    node scripts/ranking-check.mjs check out --allow-booking-module
+    node scripts/cost-leak-check.mjs out
+    node scripts/credentials-scan.mjs out
+    ;;
+  booking-live-rehearsal)
+    rehearsal_dir="$(mktemp -d)"
+    trap 'rm -rf "$rehearsal_dir"' EXIT
+    node --input-type=module -e "
+      import { writeFileSync } from 'node:fs';
+      import { APPROVAL_PHRASE, LIVE_ELIGIBLE_PRODUCTS } from './scripts/lib/booking-live.mjs';
+      const now = Date.now();
+      writeFileSync(process.argv[1], JSON.stringify({ approval: 'chania-booking-live', phrase: APPROVAL_PHRASE,
+        approvedBy: 'STAGING REHEARSAL ONLY - not an owner approval', approvedAt: new Date(now - 60000).toISOString(),
+        expiresAt: new Date(now + 3600000).toISOString(), products: LIVE_ELIGIBLE_PRODUCTS, bookingsApiUrl: process.argv[2], rehearsal: true }));
+    " "$rehearsal_dir/approval.json" "$STAGING_BOOKINGS_API"
+
+    step "Build (booking-live REHEARSAL: runtime live, Ancient Aptera only, staging Worker)"
+    NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=live \
+    NEXT_PUBLIC_BOOKINGS_API_URL="$STAGING_BOOKINGS_API" \
+    NEXT_PUBLIC_ENQUIRY_ENDPOINT="$STAGING_ENQUIRY_ENDPOINT" \
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY="$TURNSTILE_TEST_SITE_KEY" \
+    CHANIA_BOOKING_LIVE_PRODUCTS="ancient-aptera-chania-old-town" \
+    CHANIA_BOOKING_LIVE_REHEARSAL=1 \
+    CHANIA_BOOKING_LIVE_APPROVAL_FILE="$rehearsal_dir/approval.json" \
+      npm run build
+
+    step "Output checks (booking-live rehearsal)"
+    node scripts/seo-qa.mjs
+    node scripts/predeploy-checks.mjs out --profile=booking-live-rehearsal
+    node scripts/ranking-check.mjs check out --booking-live
+    node scripts/cost-leak-check.mjs out
+    node scripts/credentials-scan.mjs out
+    ;;
+  *) fail "STAGING_PROFILE must be test or booking-live-rehearsal (got $STAGING_PROFILE)" ;;
+esac
 
 head="$(git rev-parse --short HEAD)"
 dirty="$([[ -n "$(git status --porcelain)" ]] && echo true || echo false)"
-cmd=(npx wrangler pages deploy out --project-name "$PROJECT" --branch "$STAGING_BRANCH" --commit-hash "$head" --commit-message "STAGING chania three-tour booking (test mode)" --commit-dirty="$dirty")
+cmd=(npx wrangler pages deploy out --project-name "$PROJECT" --branch "$STAGING_BRANCH" --commit-hash "$head" --commit-message "STAGING chania booking ($STAGING_PROFILE)" --commit-dirty="$dirty")
 
 step "All checks passed"
 printf 'Preview deploy command:\n '

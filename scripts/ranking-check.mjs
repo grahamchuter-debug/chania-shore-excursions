@@ -9,6 +9,8 @@
  *                            booking panel and "Book now" link) are removed before comparing, so every
  *                            other protected element must still be byte-identical. Production checks
  *                            never pass this flag; snapshot refuses it.
+ *   --booking-live           production booking-live builds: the same comparison, but a booking module is
+ *                            allowed on the Ancient Aptera excursion page only.
  *
  * Every protected page keeps its title, meta description, canonical, robots and H1. The bookable
  * excursions that already rank (Ancient Aptera, Agia Triada) additionally keep their opening paragraph,
@@ -64,7 +66,9 @@ function rankingElements(route, html) {
 }
 
 const args = process.argv.slice(2);
-const allowBookingModule = args.includes("--allow-booking-module");
+const bookingLive = args.includes("--booking-live");
+const allowBookingModule = args.includes("--allow-booking-module") || bookingLive;
+const moduleAllowed = bookingLive ? new Set([APTERA]) : MODULE_ALLOWED;
 const [mode = "check", outArg] = args.filter((a) => !a.startsWith("--"));
 const moduleCounts = {};
 
@@ -96,8 +100,12 @@ function collect(outDir, approved = []) {
   return pages;
 }
 
+if (bookingLive && args.includes("--allow-booking-module")) {
+  console.error("Use either --booking-live or --allow-booking-module, not both.");
+  process.exit(1);
+}
 if (mode === "snapshot" && allowBookingModule) {
-  console.error("Refusing to snapshot with --allow-booking-module: the baseline must come from a reviewed production export.");
+  console.error("Refusing to snapshot with --allow-booking-module or --booking-live: the baseline must come from a reviewed production export.");
   process.exit(1);
 }
 const outDir = outArg ?? join(ROOT, "out");
@@ -133,7 +141,7 @@ for (const [route, want] of Object.entries(expected)) {
 for (const route of Object.keys(actual)) if (!expected[route]) failures.push(`${route}: new protected page not in snapshot`);
 for (const route of Object.keys(moduleCounts)) {
   if (!allowBookingModule) failures.push(`${route}: booking module found in a build that must not carry any`);
-  else if (!MODULE_ALLOWED.has(route)) failures.push(`${route}: booking module found on a page that must not carry one`);
+  else if (!moduleAllowed.has(route)) failures.push(`${route}: booking module found on a page that must not carry one`);
 }
 
 const count = Object.keys(expected).length;
@@ -145,7 +153,7 @@ if (failures.length) {
 console.log(`Ranking check passed: ${count} protected pages unchanged (title, meta description, canonical, robots, H1; Aptera and Agia Triada lead, FAQ, JSON-LD, body text).`);
 for (const change of approved) console.log(`  approved change applied exactly as recorded on ${change.route}: ${change.element} (${change.approvedBy}, ${change.approvedOn})`);
 if (allowBookingModule) {
-  for (const route of MODULE_ALLOWED) {
-    console.log(`  --allow-booking-module: ${moduleCounts[route] ?? 0} booking module element(s) excluded on ${route}; everything else compared strictly.`);
+  for (const route of moduleAllowed) {
+    console.log(`  ${bookingLive ? "--booking-live" : "--allow-booking-module"}: ${moduleCounts[route] ?? 0} booking module element(s) excluded on ${route}; everything else compared strictly.`);
   }
 }

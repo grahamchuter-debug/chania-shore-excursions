@@ -9,13 +9,19 @@
 #   EXPECTED_BRANCH  branch that may be deployed (default: main)
 #   BASELINE_OUT     export of the currently live deployment, for a per-page diff summary
 #                    (e.g. /tmp/chania-baseline-out-e405089); skipped with a warning when unset
+#   BOOKING_PROFILE  off (default: no booking UI anywhere) or booking-live (public booking for the
+#                    owner-approved product only; needs NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=live,
+#                    NEXT_PUBLIC_BOOKINGS_API_URL, CHANIA_BOOKING_LIVE_PRODUCTS and
+#                    CHANIA_BOOKING_LIVE_APPROVAL_FILE; see scripts/lib/booking-live.mjs)
 #
-# Steps, stopping at the first failure: clean tree on EXPECTED_BRANCH -> npm ci -> lint, typecheck,
-# unit tests -> build -> tree still clean -> seo-qa, predeploy checks, ranking check, cost-leak check -> diff vs baseline.
+# Steps, stopping at the first failure: clean tree on EXPECTED_BRANCH -> booking profile gate -> npm ci ->
+# lint, typecheck, unit tests -> build -> tree still clean -> seo-qa, predeploy checks, ranking check,
+# cost-leak check, credentials scan -> diff vs baseline.
 set -euo pipefail
 
 PROJECT="chania-shore-excursions"
 EXPECTED_BRANCH="${EXPECTED_BRANCH:-main}"
+BOOKING_PROFILE="${BOOKING_PROFILE:-off}"
 DEPLOY=0
 [[ "${1:-}" == "--deploy" ]] && DEPLOY=1
 
@@ -36,7 +42,29 @@ runtime="${NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME:-off}"
 [[ "$runtime" != "test" ]] || fail "NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=test is a staging build; unset it for production"
 [[ -z "${ALLOW_NON_PRODUCTION_BOOKING_BUILD:-}" ]] || fail "ALLOW_NON_PRODUCTION_BOOKING_BUILD is set; unset it for production"
 [[ -z "${NEXT_PUBLIC_ENQUIRY_ENDPOINT:-}" ]] || fail "NEXT_PUBLIC_ENQUIRY_ENDPOINT is set; production uses the built-in enquiry endpoint"
-echo "online booking runtime: $runtime"
+[[ -z "${CHANIA_BOOKING_LIVE_REHEARSAL:-}" ]] || fail "CHANIA_BOOKING_LIVE_REHEARSAL is set; a rehearsal build is for a Pages preview only"
+case "$BOOKING_PROFILE" in
+  off)
+    [[ "$runtime" == "off" ]] || fail "BOOKING_PROFILE=off needs NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME unset or off (got $runtime)"
+    [[ -z "${CHANIA_BOOKING_LIVE_PRODUCTS:-}${CHANIA_BOOKING_LIVE_APPROVAL_FILE:-}" ]] || fail "booking-live variables are set; use BOOKING_PROFILE=booking-live or unset them"
+    PREDEPLOY_ARGS=()
+    RANKING_ARGS=()
+    ;;
+  booking-live)
+    [[ "$runtime" == "live" ]] || fail "BOOKING_PROFILE=booking-live needs NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=live"
+    [[ -n "${CHANIA_BOOKING_LIVE_APPROVAL_FILE:-}" ]] || fail "BOOKING_PROFILE=booking-live needs CHANIA_BOOKING_LIVE_APPROVAL_FILE (owner approval)"
+    node --input-type=module -e "
+      import { checkLiveBuild } from './scripts/lib/booking-live.mjs';
+      const g = checkLiveBuild(process.env);
+      if (!g.ok) { console.error(g.errors.map((e) => '  - ' + e).join('\n')); process.exit(1); }
+      console.log('owner approval valid for: ' + g.products.join(', '));
+    " || fail "booking-live approval gate refused the build"
+    PREDEPLOY_ARGS=(--profile=booking-live)
+    RANKING_ARGS=(--booking-live)
+    ;;
+  *) fail "BOOKING_PROFILE must be off or booking-live (got $BOOKING_PROFILE)" ;;
+esac
+echo "booking profile: $BOOKING_PROFILE (online booking runtime: $runtime)"
 
 step "Install (npm ci)"
 npm ci --no-audit --no-fund
@@ -53,9 +81,10 @@ npm run build
 
 step "Output checks"
 node scripts/seo-qa.mjs
-node scripts/predeploy-checks.mjs
-node scripts/ranking-check.mjs check
+node scripts/predeploy-checks.mjs out ${PREDEPLOY_ARGS[@]+"${PREDEPLOY_ARGS[@]}"}
+node scripts/ranking-check.mjs check out ${RANKING_ARGS[@]+"${RANKING_ARGS[@]}"}
 node scripts/cost-leak-check.mjs out
+node scripts/credentials-scan.mjs out
 
 step "Diff against the live baseline"
 if [[ -n "${BASELINE_OUT:-}" ]]; then
@@ -79,6 +108,8 @@ if [[ $DEPLOY -eq 0 ]]; then
   exit 0
 fi
 
-read -r -p "Type 'deploy' to upload to production: " answer
-[[ "$answer" == "deploy" ]] || fail "not confirmed; nothing deployed"
+confirm="deploy"
+[[ "$BOOKING_PROFILE" == "booking-live" ]] && confirm="deploy booking-live"
+read -r -p "Type '$confirm' to upload to production: " answer
+[[ "$answer" == "$confirm" ]] || fail "not confirmed; nothing deployed"
 "${cmd[@]}"

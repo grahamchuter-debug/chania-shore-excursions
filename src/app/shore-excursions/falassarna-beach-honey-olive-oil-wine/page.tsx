@@ -4,8 +4,10 @@ import { PageHero } from "@/components/PageHero";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { BookingModule, BookNowLink } from "@/components/booking/BookingModule";
 import { buildMetadata } from "@/lib/seo";
-import { FALASSARNA_BOOKING } from "@/lib/booking-products";
-import { bookingEnabled } from "@/lib/booking-runtime";
+import { FALASSARNA_BOOKING, bookingProductOnSale } from "@/lib/booking-products";
+import { bookingEnabled as runtimeBookingEnabled } from "@/lib/booking-runtime";
+
+const bookingEnabled = runtimeBookingEnabled && bookingProductOnSale(FALASSARNA_BOOKING);
 
 /**
  * STAGING-ONLY DRAFT. Not linked from any published page, not in the sitemap, noindex/nofollow,

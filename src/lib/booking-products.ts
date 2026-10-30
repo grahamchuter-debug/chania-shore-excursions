@@ -43,7 +43,24 @@ export const FALASSARNA_BOOKING = product(
   true,
 );
 
-export const BOOKING_PRODUCTS: readonly BookingProductRef[] = [APTERA_BOOKING, AGIA_TRIADA_BOOKING, FALASSARNA_BOOKING];
+const ALL_BOOKING_PRODUCTS: readonly BookingProductRef[] = [APTERA_BOOKING, AGIA_TRIADA_BOOKING, FALASSARNA_BOOKING];
+
+/**
+ * A live build sells only the owner-approved products in CHANIA_BOOKING_LIVE_PRODUCTS (validated, with the
+ * approval file, by next.config.ts); drafts never. Off and test builds keep every product.
+ */
+function productsForBuild(): readonly BookingProductRef[] {
+  if (process.env.NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME !== "live") return ALL_BOOKING_PRODUCTS;
+  const approved = (process.env.CHANIA_BOOKING_LIVE_PRODUCTS ?? "").split(",").map((s) => s.trim());
+  return ALL_BOOKING_PRODUCTS.filter((p) => !p.draft && approved.includes(p.productId));
+}
+
+export const BOOKING_PRODUCTS: readonly BookingProductRef[] = productsForBuild();
+
+/** Whether this build sells `product` online. */
+export function bookingProductOnSale(product: BookingProductRef): boolean {
+  return BOOKING_PRODUCTS.includes(product);
+}
 
 export const BOOKING_SLUGS = BOOKING_PRODUCTS.map((p) => p.productId);
 

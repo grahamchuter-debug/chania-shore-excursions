@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AnalyticsEvents, trackEvent } from "@/lib/analytics";
-import { BOOKING_RUNTIME, BOOKINGS_API_URL, TURNSTILE_SITE_KEY, attributionFrom, type BookingProductRef } from "@/lib/booking-runtime";
+import { BOOKINGS_API_URL, TURNSTILE_SITE_KEY, attributionFrom, type BookingProductRef } from "@/lib/booking-runtime";
 import { TurnstileWidget } from "@/components/booking/TurnstileWidget";
 import {
   bandRange,
@@ -217,7 +217,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
 
   return (
     <form onSubmit={submit} className="space-y-10" data-testid="booking-form" noValidate>
-      {BOOKING_RUNTIME === "test" && (
+      {process.env.NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME === "test" && (
         <div className="rounded-xl border-2 border-dashed border-amber-400 bg-amber-50 p-4 text-sm text-amber-900" data-testid="test-banner">
           <strong>STAGING — Stripe test mode.</strong> No real money is taken. Use Stripe test cards only. Prices shown are{" "}
           {load.data.priceApproved ? "approved" : "PROPOSED and not approved for sale"}.

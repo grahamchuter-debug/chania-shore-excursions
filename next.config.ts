@@ -1,9 +1,11 @@
 import type { NextConfig } from "next";
+import { checkLiveBuild } from "./scripts/lib/booking-live.mjs";
 
 /**
  * Online booking build guard. Production builds default to booking "off" (no booking UI).
  * A "test" build (Stripe TEST, staging API, TEST departures) must be requested explicitly and is
- * only for the Pages preview branch; a "live" build must point at an https, non-staging API.
+ * only for the Pages preview branch; a "live" build needs the owner approval gate in
+ * scripts/lib/booking-live.mjs (production Worker URL, approved products, unexpired approval file).
  */
 function assertBookingBuild(): void {
   const runtime = process.env.NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME ?? "off";
@@ -20,13 +22,12 @@ function assertBookingBuild(): void {
     );
   }
   if (runtime === "live") {
-    const insecure = !api.startsWith("https://");
-    const nonProduction = /localhost|127\.0\.0\.1|staging|test/i.test(api);
-    if (insecure || nonProduction) {
-      throw new Error(`Refusing a LIVE booking build against a non-production API (${api}).`);
+    const gate = checkLiveBuild(process.env);
+    if (!gate.ok) {
+      throw new Error(`Refusing a LIVE booking build:\n  - ${gate.errors.join("\n  - ")}`);
     }
-    if (process.env.ALLOW_NON_PRODUCTION_BOOKING_BUILD === "1") {
-      throw new Error("ALLOW_NON_PRODUCTION_BOOKING_BUILD must not be set for a live booking build.");
+    if (gate.rehearsal) {
+      console.warn(`Booking-live REHEARSAL build against the staging Worker (products: ${gate.products.join(", ")}): Pages preview only.`);
     }
   }
 }

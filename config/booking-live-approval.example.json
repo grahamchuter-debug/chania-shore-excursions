@@ -1,0 +1,10 @@
+{
+  "approval": "chania-booking-live",
+  "phrase": "I approve public online booking with real payments for Ancient Aptera & Chania Old Town",
+  "approvedBy": "EXAMPLE ONLY - owner name",
+  "approvedAt": "2000-01-01T09:00:00Z",
+  "expiresAt": "2000-01-08T09:00:00Z",
+  "products": ["ancient-aptera-chania-old-town"],
+  "bookingsApiUrl": "https://bookings.chaniashoreexcursions.com",
+  "rehearsal": false
+}
