@@ -236,6 +236,7 @@ async function collect({ config, baseUrl, db, stripeKey, wafToken, zoneId }) {
   http.admin = await probe(`${baseUrl}/admin`);
   http.adminApprovals = await probe(`${baseUrl}/admin/approvals`);
   http.webhookUnsigned = await probe(`${baseUrl}/api/stripe/webhook`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  http.webhookUnsigned.code = http.webhookUnsigned.json?.code;
   for (const p of [http.health, http.availability, http.corsEvil, ...Object.values(http.corsSite), http.admin, http.adminApprovals, http.webhookUnsigned]) {
     if (p !== http.health && p !== http.availability) delete p.json;
   }
@@ -447,7 +448,12 @@ export function evaluate(stageName, facts, { expectReleased = [] } = {}) {
   } else {
     add("http.access./admin", h.admin?.status === 503 || h.admin?.status === 403 ? "PASS" : "FAIL", `status ${h.admin?.status} (staging has no Access application; the Worker must refuse)`);
   }
-  check("http.webhook_unsigned", h.webhookUnsigned?.status === 400, `unsigned webhook → ${h.webhookUnsigned?.status ?? h.webhookUnsigned?.error} (expected 400)`);
+  const webhookSecretAbsent = secrets != null && !secrets.includes("STRIPE_WEBHOOK_SECRET");
+  if (stage === "dark" && webhookSecretAbsent && h.webhookUnsigned?.status === 503 && h.webhookUnsigned?.code === "WEBHOOK_SECRET") {
+    add("http.webhook_unsigned", "PASS", "unsigned webhook → 503 WEBHOOK_SECRET (refused before reading the body; signing secret not set until owner step 1, then 400 is required)");
+  } else {
+    check("http.webhook_unsigned", h.webhookUnsigned?.status === 400, `unsigned webhook → ${h.webhookUnsigned?.status ?? h.webhookUnsigned?.error}${h.webhookUnsigned?.code ? ` ${h.webhookUnsigned.code}` : ""} (expected 400)`);
+  }
 
   // Stripe webhook endpoint ------------------------------------------------------------------------------
   if (production) {

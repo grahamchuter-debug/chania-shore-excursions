@@ -8,8 +8,10 @@ three separate owner steps for Stripe live keys, payment activation and public d
 **Owner commercial approval is not legal clearance.** The approval confirms the commercial basis (supplier
 availability, guide arrangements, terms). Supplier insurance/licensing inspection, VAT/TOMS, and Wow A Tour
 operating licensing and liability are separate launch gates (section 1.5, section 13.0).
-**Release is not authorised.** Nothing in this document has been run against production; every production
-step below is for the owner to run on an approved release day. This repository is public: secrets appear
+**Release is not authorised.** Live payments and public bookings are not authorised. On 2026-10-31 (owner
+authorisation 11:47 UTC) only the payments-off production setup was run: production D1 and Worker, with
+payments off, bookings closed and every date unreleased (section 10.0). Every later production step below is
+for the owner to run on an approved day. This repository is public: secrets appear
 here by name only, and supplier names, rates, net costs, margins and correspondence never appear. They live
 in gitignored `config/private/` (this repository), `config/direct-sources/private/` (ops) or the D1 database.
 
@@ -21,7 +23,7 @@ in gitignored `config/private/` (this repository), `config/direct-sources/privat
 | Commercial approval | Owner approval `OA-APTERA-2027-V1` (owner Graham Chuter, 2026-10-31) for the 16 supplied 2027 dates, labelled **"Owner confirmed — supplier correspondence retained externally"**. It is **one combined approval** that records the supplier basis statement (section 1.1). On staging the statement was added to the existing approval on the owner's instruction of 2026-10-31 08:54 UTC; the production seed includes it from the start (section 1.3). No supplier document has been inspected by the system (`Supplier documents inspected: none recorded`) |
 | Legal and safety diligence | **Separate launch gates, not satisfied by the approval:** supplier insurance/licensing inspection, VAT/TOMS and the Greek VAT position, Wow A Tour operating licensing and liability. All OPEN. Recorded as owner sign-offs in `/admin/approvals/launch-gates` (production D1); preflight FAILs while open from `pre-payments` on (section 1.5) |
 | Email | Staging: **delivered and authenticated** (owner-reported 2026-10-31: `EMAILTEST-16597c57` arrived in `info@wowatour.com`; SPF, DKIM and DMARC authenticated). Production delivery is a separate open gate, owner-run test (section 5.3) |
-| Still gated | Per-date **sale release** by the owner (none released, staging or production); the three owner steps: Stripe live keys, payment activation (`LIVE_PAYMENTS_CODE_ENABLED = false` + `LIVE_PAYMENTS_UNLOCK`), public date release (section 8); production resources (D1, Worker, Access, WAF rule, Turnstile widget); release authorisation (booking-live approval file); the legal and safety launch gates |
+| Still gated | Per-date **sale release** by the owner (none released, staging or production); the three owner steps: Stripe live keys, payment activation (`LIVE_PAYMENTS_CODE_ENABLED = false` + `LIVE_PAYMENTS_UNLOCK`), public date release (section 8); production resources still to create: Access application, WAF rule, Turnstile widget (D1 and Worker exist since 2026-10-31, payments off; section 10.0); release authorisation (booking-live approval file); the legal and safety launch gates |
 | Production site | Pages production deployment unchanged (`cd7e88ee`, commit `ef52840`). The next `off` build differs from it only by the approved Aptera FAQ answer (visible FAQ and FAQPage JSON-LD) and the five corrected 2027 schedule rows (`docs/schedule-corrections.md`), plus new chunk hashes. The `booking-live` build adds only the Aptera booking panel and the two `/book/ancient-aptera-chania-old-town/` routes (section 10) |
 
 ### 1.1 How a date becomes bookable
@@ -763,6 +765,34 @@ before taking live payments.
 
 ## 10. Verification record (2026-10-31)
 
+### 10.0 Payments-off production setup (owner authorisation 2026-10-31 11:47 UTC)
+
+- `main` fast-forwarded `ef52840` → `af53cbf` and pushed after review (gitleaks over the 36 commits: no leaks;
+  private-data scan of every added line and commit message: clean). Pages production **not** deployed: still
+  `cd7e88ee` (commit `ef52840`); the project has no Git integration.
+- D1 `chania-bookings` (`e255fd22-fd90-4740-8744-18c6c17e6988`): migrations 0001–0015; Time Travel bookmark
+  after migration `00000000-00000028-00005115-8d81d1722060567136e4931d9bb8e7e7`; prepared seed (SHA-256 checked)
+  → `OA-APTERA-2027-V1` active with the supplier basis statement (`with_approval`), 16 dates, **0 releases, 0
+  launch gate sign-offs**; bookmark after seeding `00000000-00000034-00005115-2ef45294960897ea474cd38daf95dbea`.
+- Worker `chania-bookings` on the Custom Domain `bookings.chaniashoreexcursions.com` only (no route on the apex
+  or `www`): `398883fe-6dd9-4f5a-b305-adce19520c89` (dark setup, email sink) → **`98560dca-bc4d-4857-a87e-3bc226a90c95`**
+  (email `cloudflare/true`). `PAYMENTS_MODE=off`, `BOOKINGS_ENABLED=false`, no Stripe secret, no webhook endpoint,
+  `TURNSTILE_MODE=off`, `OPS_SYNC_MODE=off` and no OPS binding, CORS apex + www. Secrets (names):
+  `RATE_LIMIT_SALT`, `PASSENGER_DATA_ENCRYPTION_KEY` (copy in the owner's login Keychain), `OPERATOR_TOKEN`,
+  `SUPPLIER_COSTS_JSON`.
+- Production email: one test `EMAILTEST-d09218b0` accepted by Cloudflare Email Sending (2026-10-31 12:05 UTC,
+  one attempt) to `info@wowatour.com`. Access was not configured yet, so it was queued in the Worker outbox
+  (delivered by the cron through the normal outbox path) instead of `/admin/email-test`; the audit row says so.
+  Inbox receipt: owner to confirm, then record `production_email_received`.
+- Preflight `dark`: 35 PASS, 4 FAIL (all Access: application not created yet; the Worker refuses `/admin` with
+  403 on its own), 7 WARN (legal/safety gates, WAF, Turnstile, email attestation), 3 INFO, 1 MANUAL.
+- Refusal probes: all 32 checkout attempts on the 16 dates (with and without a Turnstile token) → `503
+  BOOKINGS_DISABLED`; nonexistent date, TEST id, unpublished tours, unknown product refused; availability 16
+  dates `not_open`, 0 bookable; unsigned and forged-signature webhooks refused; every `/admin` page 403;
+  operator API 403/404. D1 afterwards: 0 bookings, holds, checkout attempts, releases.
+- Live site: the 29 protected pages match the `cd7e88ee` baseline (title, description, canonical, robots, H1);
+  `/book/…` 404; Aptera page without booking panel.
+
 Final production preparation (owner brief 2026-10-31 08:54 UTC):
 - Commits (local, not pushed): `576a2ed` combined owner approval (migration 0015), launch gates, admin page,
   CLI; `37d9d13` preflight stages, WAF/Turnstile/legal/email checks; plus the documentation commit.
@@ -814,9 +844,9 @@ Earlier the same day:
    inspection; VAT/TOMS and the Greek VAT position; Wow A Tour operating licensing (Greek agent or licensed
    Greek agency) and liability, package-travel position, myDATA (data-retention policy §9;
    `docs/adviser-question-pack.md`). Owner sign-off each. **Genuine risk.**
-2. Production email delivery test (section 5.3) and its attestation. **Technical (operational).**
+2. Production email: test `EMAILTEST-d09218b0` accepted by Cloudflare (section 10.0); owner confirms inbox receipt and records the attestation. **Technical (operational).**
 3. WAF rule and Turnstile enforce, confirmed before payment activation. **Technical (abuse).**
-4. Owner merge and push; owner-authorised dark setup (D1 + combined seed, Worker, Access, monitoring).
+4. Done 2026-10-31: merge and push, D1 + combined seed, Worker (payments off). Open: Access application (section 6) and monitoring (section 14).
 5. The three owner steps: Stripe live keys → `pre-payments` all PASS → payment activation → `pre-release`
    all PASS → per-date release, then the safe first real booking (section 12).
 6. Statement descriptor decision (account-wide; section 4.3). **Owner preference**; the suffix stays unset

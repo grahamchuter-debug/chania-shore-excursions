@@ -78,7 +78,7 @@ function facts(over = {}) {
       corsSite: Object.fromEntries(SITE_ORIGINS.map((o) => [o, { status: 204, acao: o }])),
       admin: over.admin ?? access,
       adminApprovals: over.admin ?? access,
-      webhookUnsigned: { status: 400 },
+      webhookUnsigned: over.webhookUnsigned ?? { status: 400 },
     },
     stripe: over.stripe ?? { skipped: true },
     waf: over.waf ?? { skipped: true },
@@ -106,6 +106,15 @@ describe("production preflight (read-only)", () => {
     expect(status(results, "secrets.stripe")).toBe("INFO");
     expect(status(results, "stripe.webhook")).toBe("MANUAL");
     expect(evaluate("pre-live", facts()).length).toBe(evaluate("dark", facts()).length);
+  });
+
+  it("unsigned webhook: the dark stage accepts the 503 refusal only while the signing secret is absent", () => {
+    const refused = { status: 503, code: "WEBHOOK_SECRET" };
+    expect(status(evaluate("dark", facts({ secrets: BASE_SECRETS, webhookUnsigned: refused })), "http.webhook_unsigned")).toBe("PASS");
+    expect(status(evaluate("dark", facts({ secrets: [...BASE_SECRETS, "STRIPE_WEBHOOK_SECRET"], webhookUnsigned: refused })), "http.webhook_unsigned")).toBe("FAIL");
+    expect(status(evaluate("dark", facts({ secrets: BASE_SECRETS, webhookUnsigned: { status: 503, code: "LIVE_PAYMENTS_BLOCKED" } })), "http.webhook_unsigned")).toBe("FAIL");
+    expect(status(evaluate("dark", facts({ secrets: BASE_SECRETS, webhookUnsigned: { status: 200 } })), "http.webhook_unsigned")).toBe("FAIL");
+    expect(status(evaluate("pre-payments", facts({ secrets: STRIPE_READY, liveKey: true, webhookUnsigned: refused })), "http.webhook_unsigned")).toBe("FAIL");
   });
 
   it("fails when any date is released or bookable before the owner's release", () => {

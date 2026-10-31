@@ -1,8 +1,8 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  // PRODUCTION (prepared, NOT deployed). Deploy only on the owner's release day, from a clean main, with
-  //   npx wrangler deploy -c wrangler.production.jsonc
-  // after replacing the D1 placeholder below. Staging stays in wrangler.jsonc. Runbook:
+  // PRODUCTION. Deployed 2026-10-31 payments off (runbook section 10.0); deploy only from a clean main, with
+  //   npx wrangler deploy -c wrangler.production.jsonc --message "<what changed>"
+  // Staging stays in wrangler.jsonc. Runbook:
   // docs/production-release-runbook.md. Payments start OFF and bookings closed; live charging also needs
   // LIVE_PAYMENTS_CODE_ENABLED in src/live-gate.ts and the LIVE_PAYMENTS_UNLOCK secret.
   "name": "chania-bookings",
@@ -19,8 +19,8 @@
     {
       "binding": "DB",
       "database_name": "chania-bookings",
-      // Placeholder: replace with the id printed by `npx wrangler d1 create chania-bookings`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Created 2026-10-31 (payments-off production setup).
+      "database_id": "e255fd22-fd90-4740-8744-18c6c17e6988",
       "migrations_dir": "migrations"
     }
   ],
@@ -44,8 +44,8 @@
     "BOOKINGS_ENABLED": "false",
     "STAGING_TEST_DEPARTURES": "disabled",
     "STAGING_ALLOW_UNAPPROVED_PRICE": "false",
-    "EMAIL_SENDING_ENABLED": "false",
-    "EMAIL_DELIVERY": "sink",
+    "EMAIL_SENDING_ENABLED": "true",
+    "EMAIL_DELIVERY": "cloudflare",
     "EMAIL_RECIPIENT_ALLOWLIST": "info@wowatour.com",
     "EMAIL_TEST_REDIRECT": "info@wowatour.com",
     "OPS_ALERT_EMAIL": "info@wowatour.com",
