@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type TurnstileApi = {
   render: (element: HTMLElement, options: Record<string, unknown>) => string;
@@ -41,6 +41,7 @@ export function TurnstileWidget({ siteKey, onToken, resetSignal }: { siteKey: st
   const container = useRef<HTMLDivElement>(null);
   const widgetId = useRef<string | null>(null);
   const callback = useRef(onToken);
+  const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     callback.current = onToken;
   }, [onToken]);
@@ -54,12 +55,21 @@ export function TurnstileWidget({ siteKey, onToken, resetSignal }: { siteKey: st
           sitekey: siteKey,
           action: "checkout",
           size: "flexible",
-          callback: (token: string) => callback.current(token),
+          callback: (token: string) => {
+            setUnavailable(false);
+            callback.current(token);
+          },
           "expired-callback": () => callback.current(null),
-          "error-callback": () => callback.current(null),
+          "error-callback": () => {
+            setUnavailable(true);
+            callback.current(null);
+          },
         });
       })
-      .catch(() => callback.current(null));
+      .catch(() => {
+        if (alive) setUnavailable(true);
+        callback.current(null);
+      });
     return () => {
       alive = false;
       if (widgetId.current && window.turnstile) window.turnstile.remove(widgetId.current);
@@ -74,5 +84,14 @@ export function TurnstileWidget({ siteKey, onToken, resetSignal }: { siteKey: st
     }
   }, [resetSignal]);
 
-  return <div ref={container} className="mt-4" data-testid="turnstile" />;
+  return (
+    <>
+      <div ref={container} className="mt-4" data-testid="turnstile" />
+      {unavailable && (
+        <p role="status" className="mt-2 text-sm text-gray-700" data-testid="turnstile-unavailable">
+          The security check could not load, so payment is paused. Please allow challenges.cloudflare.com (some content blockers stop it) or reload the page. No payment has been taken.
+        </p>
+      )}
+    </>
+  );
 }

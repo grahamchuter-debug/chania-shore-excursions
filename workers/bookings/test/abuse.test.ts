@@ -5,7 +5,7 @@ import { purgeAbuseData } from "../src/abuse";
 import { CHECKOUT_SESSION_TTL_MS, DEFAULT_HOLD_GRACE_MS, checkoutTimes, holdGraceMs } from "../src/hold-timing";
 import { deliverPendingOutbox } from "../src/email";
 import { setStripeFactoryForTests } from "../src/stripe";
-import { verifyTurnstile } from "../src/turnstile";
+import { SITEVERIFY_TIMEOUT_MS, verifyTurnstile } from "../src/turnstile";
 import { createFakeStripe, type FakeStripe } from "./fake-stripe";
 import { createSqliteD1, type SqliteD1 } from "./sqlite-d1";
 
@@ -463,6 +463,26 @@ describe("Turnstile (behind TURNSTILE_MODE)", () => {
       await verifyTurnstile({ TURNSTILE_MODE: "enforce", TURNSTILE_SECRET_KEY: PASS_SECRET, TURNSTILE_EXPECTED_HOSTNAMES: "chaniashoreexcursions.com" }, DUMMY_TOKEN, null, fetcher),
     ).toMatchObject({ ok: false, reason: "hostname_mismatch" });
     expect(await verifyTurnstile({ TURNSTILE_MODE: "enforce", TURNSTILE_SECRET_KEY: PASS_SECRET }, DUMMY_TOKEN, null, fetcher)).toEqual({ ok: true });
+  });
+
+  it("with a real secret, requires the checkout action and the expected hostname", async () => {
+    const real = { TURNSTILE_MODE: "enforce", TURNSTILE_SECRET_KEY: "0x4AAAAAAAreal-secret-for-tests", TURNSTILE_EXPECTED_HOSTNAMES: "chaniashoreexcursions.com,www.chaniashoreexcursions.com" };
+    const reply = (o: Json) => vi.fn(async () => new Response(JSON.stringify({ success: true, ...o })));
+    expect(await verifyTurnstile(real, "tok", null, reply({ hostname: "www.chaniashoreexcursions.com", action: "checkout" }))).toEqual({ ok: true });
+    expect(await verifyTurnstile(real, "tok", null, reply({ hostname: "chaniashoreexcursions.com", action: "login" }))).toMatchObject({ ok: false, reason: "action_mismatch" });
+    expect(await verifyTurnstile(real, "tok", null, reply({ hostname: "chaniashoreexcursions.com" }))).toMatchObject({ ok: false, reason: "action_mismatch" });
+    expect(await verifyTurnstile(real, "tok", null, reply({ hostname: "evil.example", action: "checkout" }))).toMatchObject({ ok: false, reason: "hostname_mismatch" });
+    const spent = vi.fn(async () => new Response(JSON.stringify({ success: false, "error-codes": ["timeout-or-duplicate"] })));
+    expect(await verifyTurnstile(real, "tok", null, spent)).toMatchObject({ ok: false, code: "TURNSTILE_FAILED", reason: "timeout-or-duplicate" });
+  });
+
+  it("fails closed when Siteverify does not answer within the timeout", async () => {
+    const hang = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError")));
+    }));
+    const outcome = await verifyTurnstile({ TURNSTILE_MODE: "enforce", TURNSTILE_SECRET_KEY: PASS_SECRET }, DUMMY_TOKEN, null, hang as unknown as typeof fetch, 20);
+    expect(outcome).toMatchObject({ ok: false, code: "TURNSTILE_UNAVAILABLE", reason: "unreachable" });
+    expect(SITEVERIFY_TIMEOUT_MS).toBe(5000);
   });
 });
 
