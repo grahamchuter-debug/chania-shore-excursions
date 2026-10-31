@@ -3,8 +3,8 @@ import {
   assertClientTotalMatches,
   calculateBookingQuote,
   createBookingReference,
-  departureCapacity,
   departureSaleBlock,
+  onlineSeatCap,
   partySize,
   validateCustomer,
 } from "../../../../shared/world-booking";
@@ -38,6 +38,7 @@ import {
 } from "../abuse";
 import { checkoutTimes } from "../hold-timing";
 import { verifyTurnstile } from "../turnstile";
+import { launchStateFor, ownerLaunchState } from "../owner-approvals";
 
 export { CHECKOUT_SESSION_TTL_MS } from "../hold-timing";
 
@@ -200,6 +201,7 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   }
 
   const summary = await departurePaidSummary(env, departure.id);
+  const launch = await launchStateFor(env, product.id, departure);
   const block = departureSaleBlock({
     departure,
     commercials,
@@ -207,6 +209,7 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
     now,
     operating: summary.confirmedBookings > 0,
     allowUnapprovedPriceInTest: allowUnapprovedPriceInTest(env),
+    ownerLaunch: launch,
   });
   if (block) {
     return jsonResponse({ ok: false, code: block.code, message: `${block.message} No payment was taken.` }, 409);
@@ -241,9 +244,9 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   }
 
   const seats = partySize(body.guests);
-  const capacity = departureCapacity(departure);
-  const resources = claimContext(tour, departure);
-  const sellable = await sellableSeatCap(env, tour, departure, now);
+  const capacity = onlineSeatCap(departure, launch);
+  const resources = claimContext(tour, departure, launch);
+  const sellable = await sellableSeatCap(env, tour, departure, now, launch);
   if (sellable < 1 && (await seatsTaken(env, departure.id, now)) === 0) {
     const unavailable = resourcesUnavailable();
     return jsonResponse({ ok: false, code: unavailable.code, message: `${unavailable.message} No payment was taken.` }, 409);
@@ -433,7 +436,10 @@ export async function handleCreateCheckout(request: Request, env: Env, now = new
   });
   if (!held) {
     await retireUnpaidBooking(env, reference, "cancelled", "sold_out_at_checkout");
-    const capNow = await sellableSeatCap(env, tour, departure, now);
+    if (launch && !(await ownerLaunchState(env, product.id, departure.id)).released) {
+      return jsonResponse({ ok: false, code: "NOT_RELEASED_FOR_SALE", message: "This departure is not open for booking yet. No payment was taken." }, 409);
+    }
+    const capNow = await sellableSeatCap(env, tour, departure, now, launch);
     if (capNow < 1 && (await seatsTaken(env, departure.id, now)) === 0) {
       const unavailable = resourcesUnavailable();
       return jsonResponse({ ok: false, code: unavailable.code, message: `${unavailable.message} No payment was taken.` }, 409);

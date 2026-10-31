@@ -89,11 +89,11 @@ export const CHANIA_BOOKING_PRODUCTS: readonly BookableProductConfig[] = [
     pendingCommercialRules: [
       "Cancellation terms (free ≥48h, 100% <48h, cruise-cancellation exception) are pending supplier reconfirmation and owner approval.",
       "The 72-hour run/cancel decision is owner-approved subject to final supplier agreement.",
-      "Sale stays blocked until written guide coverage is confirmed for all 16 dates (APTERA_GUIDE_RELEASE_GATE).",
+      "Each date sells only under the owner's commercial approval (admin, D1) and the owner's explicit per-date release for sale.",
     ],
     supplierReferenceNotes: [
       "Supplier: local ground partner in Chania (named in the wowatour-ops supplier record). Wow A Tour forwards requests manually — no automated supplier email.",
-      "Supplier states two licensed guides are reserved for the specified 2027 cruise dates, subject to vehicle availability and final booking confirmations. The exact date list the reservation covers is unverified.",
+      "Owner confirmed (2026-10-31) that the supplier agreed the 16 dates, a flexible vehicle up to ten passengers and reserved licensed guides — supplier correspondence retained externally.",
       "Supplier prefers confirmed departures 48h ahead; extra bookings to ~12h once guide and vehicle are secured.",
       "Child seats/boosters free when children's ages are supplied in advance.",
     ],

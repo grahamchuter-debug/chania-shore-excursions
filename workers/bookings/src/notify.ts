@@ -91,15 +91,20 @@ export function departureRows(booking: BookingRow, audience: "customer" | "ops")
       label: "Vehicle status",
       value: `6-seat minivan ${departure.supplier.vehicles.minivan6}; 10-seat Sprinter ${departure.supplier.vehicles.sprinter10}; online cap ${departureCapacity(departure)}${
         confirmation
-          ? ` (${confirmation.flexible ? "one flexible vehicle, " : ""}${confirmation.source}; written reference ${confirmation.writtenReference ?? "PENDING"}${
-              !confirmation.writtenReference && confirmation.writtenCopyStatus ? ", owner states received, copy to be filed" : ""
+          ? ` (${confirmation.flexible ? "one flexible vehicle, " : ""}${confirmation.source}; written reference ${confirmation.writtenReference ?? "none"}${
+              !confirmation.writtenReference && confirmation.writtenCopyStatus ? `, ${confirmation.writtenCopyStatus}` : ""
             })`
           : ""
       }`,
     });
     rows.push({
       label: "Guide status",
-      value: departure.supplier.guideReservationVerified ? "written coverage confirmed" : `${departure.supplier.guide} (no written coverage for this date)`,
+      value:
+        departure.launchControl === "owner_approval"
+          ? "licensed guide per the owner's commercial approval (owner confirmed — supplier correspondence retained externally); assign per booking"
+          : departure.supplier.guideReservationVerified
+            ? "written coverage confirmed"
+            : `${departure.supplier.guide} (no written coverage for this date)`,
     });
   }
   if (audience === "ops" && booking.supplier_reference) rows.push({ label: "Supplier reference", value: booking.supplier_reference });

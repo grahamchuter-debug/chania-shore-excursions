@@ -336,10 +336,15 @@ export function vehicleStatusRows(departure: DepartureConfig): Array<[string, st
           ],
           [
             "Written reference",
-            confirmation.writtenReference ?? `PENDING${confirmation.writtenCopyFiled ? "" : " — file a written copy of the confirmation"}`,
+            confirmation.writtenReference ?? confirmation.writtenCopyStatus ?? "none recorded",
           ],
         ] as Array<[string, string]>)
       : []),
-    ["Guide", `${departure.supplier.guide}${departure.supplier.guideReservationVerified ? "" : " (date coverage unverified)"}`],
+    [
+      "Guide",
+      departure.launchControl === "owner_approval"
+        ? "per the owner's commercial approval; assign per booking"
+        : `${departure.supplier.guide}${departure.supplier.guideReservationVerified ? "" : " (date coverage unverified)"}`,
+    ],
   ];
 }

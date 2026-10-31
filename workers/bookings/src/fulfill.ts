@@ -7,11 +7,12 @@ import {
   updateBookingState,
   type BookingRow,
 } from "./db";
-import { departureCapacity, departureSaleBlock, statusAfterPaymentSuccess } from "../../../shared/world-booking";
+import { departureCapacity, departureSaleBlock, onlineSeatCap, statusAfterPaymentSuccess } from "../../../shared/world-booking";
 import { raiseOpsAlert, type AlertKind } from "./alerts";
 import { allowUnapprovedPriceInTest, claimContext, scheduledProduct, workerRuntime, type CatalogueEnv } from "./catalogue";
 import { acquireSeats, convertHoldToPaid, departurePaidSummary, getHold, releaseSeats, releaseUnpaidHold } from "./inventory";
 import { notifyAllocationChanges } from "./vehicles";
+import { launchStateFor } from "./owner-approvals";
 
 type DbEnv = { DB: D1Database };
 type FulfilEnv = DbEnv & CatalogueEnv & { OPS_ALERT_EMAIL?: string };
@@ -54,8 +55,11 @@ async function secureSeatsForPayment(env: FulfilEnv, booking: BookingRow, now: D
     };
   }
 
-  const capacity = departureCapacity(departure);
-  const resources = claimContext(scheduled.tour, departure);
+  const launch = await launchStateFor(env, scheduled.product.id, departure);
+  // A revoked approval must not strand a paid customer's seats: fall back to the coded cap and let the
+  // sale-block check below put the booking in front of ops.
+  const capacity = launch?.grant ? onlineSeatCap(departure, launch) : departureCapacity(departure);
+  const resources = claimContext(scheduled.tour, departure, launch);
   const priorHold = await getHold(env, booking.booking_reference);
   const lateArrival = !priorHold || priorHold.status === "released" || (priorHold.status === "held" && priorHold.expires_at <= now.toISOString());
   let converted = await convertHoldToPaid(env, { bookingReference: booking.booking_reference, capacity, now, resources });
@@ -98,6 +102,7 @@ async function secureSeatsForPayment(env: FulfilEnv, booking: BookingRow, now: D
     now,
     operating: summary.confirmedBookings > 0,
     allowUnapprovedPriceInTest: allowUnapprovedPriceInTest(env),
+    ownerLaunch: launch,
   });
   if (!block) return null;
   if (block.code === "PAST_CUTOFF" || block.code === "PAST_DATE") {

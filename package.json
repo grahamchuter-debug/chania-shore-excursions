@@ -17,7 +17,8 @@
     "prebuild": "node scripts/optimize-images.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p workers/bookings/tsconfig.json",
     "bookings:dev": "wrangler dev --config workers/bookings/wrangler.jsonc --port 8788",
-    "staging:deploy": "bash scripts/staging-deploy.sh"
+    "staging:deploy": "bash scripts/staging-deploy.sh",
+    "approval": "node scripts/owner-approval.mjs"
   },
   "engines": {
     "node": ">=20"

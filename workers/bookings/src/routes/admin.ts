@@ -23,6 +23,9 @@ import { allExposures } from "../channels";
 import { sellableSeatCap } from "../capacity";
 import { listClaims } from "../resources";
 import { returnBufferMinutes } from "../../../../shared/world-booking/departures";
+import { OWNER_CONFIRMED_LABEL, isOwnerControlled, type OwnerLaunchState } from "../../../../shared/world-booking/owner-approval";
+import { launchStateFor } from "../owner-approvals";
+import { handleApprovalsGet, handleApprovalsPost, isApprovalsPath } from "./admin-approvals";
 import {
   VEHICLE_LABELS,
   departureCapacity,
@@ -58,7 +61,7 @@ export function isAdminPath(pathname: string): boolean {
   return pathname === "/admin" || pathname.startsWith("/admin/");
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -82,9 +85,9 @@ function securityHeaders(): Record<string, string> {
   };
 }
 
-function htmlPage(title: string, body: string, actor: string | null, status = 200): Response {
+export function htmlPage(title: string, body: string, actor: string | null, status = 200): Response {
   const signedIn = actor
-    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/admin/departures">Departures &amp; alerts</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
+    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/admin/departures">Departures &amp; alerts</a> · <a href="/admin/approvals">Owner approvals &amp; sale release</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
     : "";
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -127,6 +130,11 @@ function htmlPage(title: string, body: string, actor: string | null, status = 20
     .muted { color:${PAGE.muted}; font-size:0.92rem; line-height:1.5; }
     form { margin:0; }
     input[type=text] { padding:10px 12px; border:1px solid ${PAGE.border}; border-radius:10px; font-size:1rem; min-width:260px; text-transform:uppercase; }
+    .form-grid { display:grid; grid-template-columns:max-content 1fr; gap:10px 16px; align-items:start; }
+    .form-grid input, .form-grid select, .form-grid textarea { padding:8px 10px; border:1px solid ${PAGE.border}; border-radius:8px; font-size:0.95rem; text-transform:none; min-width:0; width:100%; box-sizing:border-box; }
+    .inline-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .inline-form input[type=text] { min-width:160px; text-transform:none; padding:6px 8px; font-size:0.85rem; }
+    .btn-small { padding:6px 12px; font-size:0.82rem; }
   </style>
 </head>
 <body>
@@ -136,7 +144,7 @@ function htmlPage(title: string, body: string, actor: string | null, status = 20
   return new Response(html, { status, headers: securityHeaders() });
 }
 
-function errorPage(title: string, message: string, status: number, actor: string | null): Response {
+export function errorPage(title: string, message: string, status: number, actor: string | null): Response {
   return htmlPage(
     title,
     `<div class="card"><div class="eyebrow">Chania booking admin</div><h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p></div>`,
@@ -145,7 +153,7 @@ function errorPage(title: string, message: string, status: number, actor: string
   );
 }
 
-function redirect(location: string): Response {
+export function redirect(location: string): Response {
   return new Response(null, { status: 303, headers: { ...securityHeaders(), location } });
 }
 
@@ -160,7 +168,7 @@ function normaliseReference(raw: string): string | null {
   return REFERENCE_PATTERN.test(reference) ? reference : null;
 }
 
-function isSameOriginPost(request: Request): boolean {
+export function isSameOriginPost(request: Request): boolean {
   const origin = request.headers.get("Origin");
   if (origin) return origin === new URL(request.url).origin;
   return request.headers.get("Sec-Fetch-Site") === "same-origin";
@@ -384,6 +392,10 @@ function money(cents: number | null): string {
 /** Supplier readiness for a departure: vehicle and guide are tracked separately on purpose. */
 export function operationalStatus(departure: DepartureConfig): string {
   const s = departure.supplier;
+  if (isOwnerControlled(departure)) {
+    const v = s.vehicleConfirmation ? `vehicle ${s.vehicleConfirmation.flexible ? "flexible " : ""}${s.vehicleConfirmation.sizes.join("/")}` : "vehicle per owner approval";
+    return `${v} · guide per owner approval · supplier booking confirmation and vehicle/guide assignment are recorded per booking`;
+  }
   const vehicle = s.vehicleConfirmation
     ? `vehicle SUPPLIER CONFIRMED${s.vehicleConfirmation.flexible ? " (flexible)" : ""}, written ref ${
         s.vehicleConfirmation.writtenReference ?? (s.vehicleConfirmation.writtenCopyStatus ? "pending (owner states received; copy to be filed)" : "pending")
@@ -399,10 +411,14 @@ export function operationalStatus(departure: DepartureConfig): string {
         : s.guideReservationVerified
           ? "written guide coverage confirmed"
           : `guide PENDING (${s.guide}, no written coverage for this date)`;
-  const gate = departure.releaseGate
-    ? ` · release gate ${departure.releaseGate.open ? "OPEN" : "CLOSED"} (${departure.releaseGate.coveredDates}/${departure.releaseGate.requiredDates} dates with written guide coverage)`
-    : "";
-  return `${vehicle} · ${guide}${gate}`;
+  return `${vehicle} · ${guide}`;
+}
+
+/** Owner approval / sale release for an owner-controlled departure (null for coded departures). */
+export function ownerLaunchLabel(departure: DepartureConfig, launch: OwnerLaunchState | null): string | null {
+  if (!isOwnerControlled(departure)) return null;
+  if (!launch?.grant) return "owner approval: NONE · not on sale";
+  return `owner approval ${launch.grant.approvalId} (${OWNER_CONFIRMED_LABEL}) · ${launch.released ? "RELEASED for sale" : "not released for sale"}`;
 }
 
 export function scheduleNote(departure: DepartureConfig): string | null {
@@ -422,11 +438,13 @@ async function departurePanel(env: Env, departure: DepartureConfig, booking?: Bo
   const costs = supplierCosts(env);
   const found = findDepartureWithTour(env, departure.id);
   const projection = projectDeparture(summary, costs, found?.tour.product.id);
-  const pool = found ? claimContext(found.tour, departure).pool : null;
+  const launch = found ? await launchStateFor(env, found.tour.product.id, departure) : null;
+  const pool = found ? claimContext(found.tour, departure, launch).pool : null;
   const rows: Array<[string, string]> = [
     ["Departure", `${departure.id} · ${departure.date} · ${departure.shipName}`],
     ["Tour", found?.tour.product.name ?? "unknown"],
-    ["Seat cap online", `${departureCapacity(departure)} (vehicle confirmation); ${found ? await sellableSeatCap(env, found.tour, departure) : "?"} after the shared pool`],
+    ["Seat cap online", `${departureCapacity(departure)} (vehicle confirmation); ${found ? await sellableSeatCap(env, found.tour, departure, new Date(), launch) : "?"} after the owner approval and shared pool`],
+    ...(ownerLaunchLabel(departure, launch) ? ([["Owner approval / sale release", ownerLaunchLabel(departure, launch)!]] as Array<[string, string]>) : []),
     ["Supplier pool", pool ? `${pool.key}: minivans ${pool.minivan6}, Sprinters ${pool.sprinter10}${pool.maxVehicles != null ? ` (${pool.maxVehicles} vehicle in total)` : ""}, licensed guides ${pool.licensedGuides}, English guides ${pool.englishGuides}${pool.verified ? "" : " (nothing confirmed)"}` : "—"],
     ["Operational status", operationalStatus(departure)],
     ["Schedule cross-check", scheduleNote(departure) ?? "matches the site schedule file"],
@@ -454,6 +472,7 @@ async function departuresPage(env: Env, actor: string): Promise<Response> {
       const allocation = await getAllocation(env, d.id);
       const summary = await departurePaidSummary(env, d.id);
       const projection = projectDeparture(summary, costs, scheduled.product.id);
+      const launch = await launchStateFor(env, scheduled.product.id, d);
       const block = departureSaleBlock({
         departure: d,
         commercials: scheduled.commercials,
@@ -461,17 +480,18 @@ async function departuresPage(env: Env, actor: string): Promise<Response> {
         now,
         operating: summary.confirmedBookings > 0,
         allowUnapprovedPriceInTest: allowUnapprovedPriceInTest(env),
+        ownerLaunch: launch,
       });
       const exposures = allExposures({ saleBlock: block, paidSeats: summary.paidSeats, minimum: minimumPaidSeatsFor(d, scheduled.commercials) });
-      const pool = claimContext(scheduled.tour, d).pool;
+      const pool = claimContext(scheduled.tour, d, launch).pool;
       const buffer = scheduled.commercials.tourDurationMinutes != null ? returnBufferMinutes(d, scheduled.commercials.tourDurationMinutes) : null;
       rows.push(`<tr>
       <td class="mono">${escapeHtml(d.id)}${d.planStatus === "reserve" ? "<br><span class=\"small\">reserve</span>" : ""}</td>
       <td>${escapeHtml(d.date)}<br><span class="small">${escapeHtml(d.shipName)} ${escapeHtml(d.portArrival)}–${escapeHtml(d.portDeparture)}</span>${scheduleNote(d) ? `<br><span class="small">${d.scheduleCrossCheck.status === "mismatch" ? "⚠ " : ""}${escapeHtml(scheduleNote(d)!)}</span>` : ""}</td>
-      <td>${await sellableSeatCap(env, scheduled.tour, d)}<br><span class="small">${escapeHtml(pool.key)}</span></td>
+      <td>${await sellableSeatCap(env, scheduled.tour, d, now, launch)}<br><span class="small">${escapeHtml(pool.key)}</span></td>
       <td>${allocation?.occupied_seats ?? 0} / ${summary.paidSeats}</td>
       <td>${escapeHtml(vehicleName(allocation?.paid_vehicle ?? allocation?.vehicle))}</td>
-      <td>${escapeHtml(d.supplier.vehicles.minivan6)} / ${escapeHtml(d.supplier.vehicles.sprinter10)} / manual<br><span class="small" data-operational-status>${escapeHtml(operationalStatus(d))}</span></td>
+      <td>${escapeHtml(d.supplier.vehicles.minivan6)} / ${escapeHtml(d.supplier.vehicles.sprinter10)} / manual<br><span class="small" data-operational-status>${escapeHtml(operationalStatus(d))}</span>${ownerLaunchLabel(d, launch) ? `<br><span class="small" data-owner-launch>${escapeHtml(ownerLaunchLabel(d, launch)!)}</span>` : ""}</td>
       <td>${escapeHtml(block?.code ?? "on sale")}${d.opening ? `<br><span class="small">${escapeHtml(d.opening.status)}</span>` : ""}${buffer != null ? `<br><span class="small">return buffer ${buffer} min</span>` : ""}</td>
       <td class="small">${exposures.map((e) => `${escapeHtml(e.channel)}: ${e.exposed ? "exposed" : `blocked — ${escapeHtml(e.reasons.join("; "))}`}`).join("<br>")}</td>
       <td>${escapeHtml(costs ? money(projection.supplierCostCents) : "not set")}</td>
@@ -578,7 +598,7 @@ async function bookingPage(reference: string, url: URL, env: Env, actor: string)
   );
 }
 
-async function readForm(request: Request): Promise<URLSearchParams> {
+export async function readForm(request: Request): Promise<URLSearchParams> {
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.includes("application/x-www-form-urlencoded")) {
     return new URLSearchParams(await request.text());
@@ -636,6 +656,7 @@ export async function handleAdminRequest(request: Request, env: Env): Promise<Re
     if (path === "/admin") return redirect("/admin/bookings");
     if (path === "/admin/bookings") return searchPage(url, env, actor);
     if (path === "/admin/departures") return departuresPage(env, actor);
+    if (isApprovalsPath(path)) return handleApprovalsGet(url, path, env, actor);
     const match = path.match(/^\/admin\/bookings\/([^/]+)$/);
     if (match) {
       const reference = normaliseReference(match[1]!);
@@ -645,6 +666,12 @@ export async function handleAdminRequest(request: Request, env: Env): Promise<Re
   }
 
   if (request.method === "POST") {
+    if (isApprovalsPath(path)) {
+      if (!isSameOriginPost(request)) {
+        return errorPage("Request blocked", "Actions must be submitted from the admin page itself.", 403, actor);
+      }
+      return handleApprovalsPost(request, path, env, actor);
+    }
     const match = path.match(/^\/admin\/bookings\/([^/]+)\/(confirm|decline)$/);
     if (match) {
       if (!isSameOriginPost(request)) {

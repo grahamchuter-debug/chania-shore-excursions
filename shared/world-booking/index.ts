@@ -8,3 +8,4 @@ export * from "./communications";
 export * from "./email-shell";
 export * from "./passenger-security";
 export * from "./departures";
+export * from "./owner-approval";

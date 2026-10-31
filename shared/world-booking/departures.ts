@@ -1,12 +1,16 @@
+import type { OwnerLaunchState } from "./owner-approval";
+
 /**
  * Scheduled-departure inventory for request-to-book products that run on fixed
  * dates with one supplier vehicle sized to the group.
  *
  * Supplier progress and our own approval are separate fields on purpose:
  *   per-date vehicle availability by size + guide status (supplier facts), and,
- *   independently, sellable.approved (an explicit Wow A Tour decision).
- * Public payment needs a confirmed vehicle AND written guide coverage for the date AND an open
- * product release gate (if any) AND price approved AND sellable AND not past cutoff.
+ *   independently, an explicit Wow A Tour decision to sell.
+ * Public payment needs a confirmed vehicle AND guide coverage AND price approved AND the sale decision
+ * AND not past cutoff. The sale decision is either coded (`sellable.approved` + written guide coverage)
+ * or, for `launchControl: "owner_approval"` departures, an active owner commercial approval covering the
+ * departure (D1) AND the owner's per-departure release for sale (D1); see owner-approval.ts.
  *
  * Seat cap per departure (one vehicle only, never auto-split across two):
  *   sprinter10 confirmed or guaranteed -> 10 seats
@@ -52,22 +56,8 @@ export type VehicleConfirmationRecord = {
   /** The supplier's written reference for the confirmation; null until a written copy is filed. */
   writtenReference: string | null;
   writtenCopyFiled: boolean;
-  /** SHA-256 of the filed written copy; `writtenCopyFiled: true` is only valid with this hash. */
-  evidenceSha256?: string | null;
   /** What the owner has said about the written copy while it is not yet filed. */
   writtenCopyStatus?: string;
-};
-
-/**
- * Product-wide release gate: a real departure only sells once every date in the gate has written guide
- * coverage. Computed from the departure list, so it opens by itself when the last date is covered.
- */
-export type ReleaseGate = {
-  id: string;
-  open: boolean;
-  requirement: string;
-  coveredDates: number;
-  requiredDates: number;
 };
 
 /** "not_required" = driver-led product (no licensed guiding is promised). */
@@ -129,8 +119,11 @@ export type DepartureConfig = {
   opening?: { status: "published_pattern" | "to_verify"; note: string };
   /** Supplier resource pool (vehicles and guides) this departure draws from; defaults to its date. */
   resourcePool?: string;
-  /** Product-wide gate that must be open before this (real) departure can sell. */
-  releaseGate?: ReleaseGate;
+  /**
+   * "owner_approval": the coded guide-coverage flag and `sellable` are not used; the departure sells only
+   * under an active owner commercial approval that covers it AND an explicit owner release (both in D1).
+   */
+  launchControl?: "owner_approval";
 };
 
 export type DepartureCommercials = {
@@ -165,7 +158,8 @@ export type SaleBlockCode =
   | "ITINERARY_NOT_CONFIRMED"
   | "VEHICLE_NOT_CONFIRMED"
   | "GUIDE_NOT_CONFIRMED"
-  | "RELEASE_GATE_CLOSED"
+  | "NOT_OWNER_APPROVED"
+  | "NOT_RELEASED_FOR_SALE"
   | "RESOURCES_UNAVAILABLE"
   | "NOT_APPROVED_FOR_SALE"
   | "PRICE_NOT_APPROVED"
@@ -291,6 +285,8 @@ export function departureSaleBlock(input: {
   operating?: boolean;
   /** Stripe TEST only: lets staging exercise checkout before a price is approved. */
   allowUnapprovedPriceInTest?: boolean;
+  /** Owner approval and release state from D1; required for `launchControl: "owner_approval"` departures. */
+  ownerLaunch?: OwnerLaunchState | null;
 }): SaleBlock | null {
   const { departure, commercials, runtime } = input;
   const now = input.now ?? new Date();
@@ -326,14 +322,26 @@ export function departureSaleBlock(input: {
     };
   }
   const guide = departure.supplier.guide;
-  if (guide !== "not_required" && (guide === "unconfirmed" || !departure.supplier.guideReservationVerified)) {
-    return { code: "GUIDE_NOT_CONFIRMED", message: "This departure is not open for booking yet." };
-  }
-  if (departure.releaseGate && !departure.releaseGate.open) {
-    return { code: "RELEASE_GATE_CLOSED", message: "This departure is not open for booking yet." };
-  }
-  if (!departure.sellable.approved) {
-    return { code: "NOT_APPROVED_FOR_SALE", message: "This departure is not open for booking yet." };
+  if (departure.launchControl === "owner_approval") {
+    const grant = input.ownerLaunch?.grant;
+    if (!grant) return { code: "NOT_OWNER_APPROVED", message: "This departure is not open for booking yet." };
+    const carriesSeats = grant.vehicleTypes.includes("minivan6") || grant.vehicleTypes.includes("sprinter10");
+    if (!carriesSeats || grant.seatsPerDeparture < 1 || grant.maxVehicles < 1) {
+      return { code: "VEHICLE_NOT_CONFIRMED", message: "This departure is not open for booking yet." };
+    }
+    if (guide !== "not_required" && grant.licensedGuides + grant.englishGuides < 1) {
+      return { code: "GUIDE_NOT_CONFIRMED", message: "This departure is not open for booking yet." };
+    }
+    if (!input.ownerLaunch?.released) {
+      return { code: "NOT_RELEASED_FOR_SALE", message: "This departure is not open for booking yet." };
+    }
+  } else {
+    if (guide !== "not_required" && (guide === "unconfirmed" || !departure.supplier.guideReservationVerified)) {
+      return { code: "GUIDE_NOT_CONFIRMED", message: "This departure is not open for booking yet." };
+    }
+    if (!departure.sellable.approved) {
+      return { code: "NOT_APPROVED_FOR_SALE", message: "This departure is not open for booking yet." };
+    }
   }
   const priceOverride = runtime === "test" && input.allowUnapprovedPriceInTest === true;
   if (!commercials.priceApproval.approved && !priceOverride) {

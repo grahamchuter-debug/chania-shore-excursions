@@ -1,21 +1,22 @@
 import type {
   DepartureConfig,
   GuideStatus,
-  ReleaseGate,
   ScheduleCrossCheck,
   VehicleAvailability,
   VehicleConfirmationRecord,
 } from "../world-booking/departures";
+import { OWNER_CONFIRMED_LABEL } from "../world-booking/owner-approval";
 
 /**
  * Chania 2027 departures for the three scheduled tours.
  *
  * Ancient Aptera: the 16 "Tier 1" dates from the 2026 Chania 2027 analysis. The owner relayed the local
- * partner's confirmation (2026-10-30) of a 10-seat vehicle on exactly these 16 dates, changeable down to
- * the 6-seat minivan as bookings require, so all 16 are listed. The owner states the partner's written
- * email confirmation was received; the copy and its reference are still to be filed. Guides stay
- * "reserved" until written guide coverage is confirmed per date (APTERA_GUIDE_COVERAGE), and the
- * release gate keeps every Aptera date unsellable until all 16 dates are covered.
+ * partner's agreement (2026-10-30/31) to these 16 dates, with a flexible vehicle up to ten passengers
+ * (6-seat minivan or 10-seat Sprinter as bookings require) and licensed guides reserved. These dates are
+ * owner-controlled (`launchControl: "owner_approval"`): each sells only under the owner's commercial
+ * approval recorded in the admin (D1) AND the owner's explicit per-date release for sale. The approval is
+ * labelled "Owner confirmed — supplier correspondence retained externally"; it is not independent
+ * verification, and filing correspondence is optional.
  * Agia Triada and Falassarna dates come from the 2027 three-tour analysis (one tour per date in the
  * base plan); no vehicle size or guide is confirmed for them and none is approved for sale.
  *
@@ -29,8 +30,7 @@ const NO_VEHICLE_CONFIRMED: VehicleAvailability = {
   sprinter19: "manual_only",
 };
 
-const GUIDE_NOTE =
-  "Supplier states two licensed guides are reserved for the specified 2027 cruise dates, subject to vehicle availability and final booking confirmations; date list match unverified.";
+const GUIDE_NOTE = `Licensed guides reserved for the 16 agreed 2027 dates (${OWNER_CONFIRMED_LABEL}, 2026-10-31); per-booking guide assignment is confirmed with the supplier as an operational step.`;
 
 const MATCH: ScheduleCrossCheck = { status: "match" };
 
@@ -102,45 +102,12 @@ export const APTERA_VEHICLE_CONFIRMATION: VehicleConfirmationRecord = {
   confirmedOn: "2026-10-30",
   writtenReference: null,
   writtenCopyFiled: false,
-  evidenceSha256: null,
-  writtenCopyStatus: "Owner states the supplier's written email confirmation for all 16 dates was received; copy to be filed.",
+  writtenCopyStatus: OWNER_CONFIRMED_LABEL,
 };
-
-export type GuideCoverageEntry = {
-  confirmed: boolean;
-  /** e.g. "2026-11-02 email" (no supplier name, address or text: this repository is public). */
-  writtenReference: string | null;
-  /** SHA-256 of the filed evidence file (private evidence folder, ops worktree), from file-supplier-evidence. */
-  evidenceSha256: string | null;
-};
-
-const SHA256_HEX = /^[0-9a-f]{64}$/;
-
-/**
- * A date counts as covered only with all three: the flag, a written reference and the SHA-256 of the filed
- * evidence. A flag without an evidence hash is ignored by the release gate (and fails the unit tests).
- */
-export function guideCoverageVerified(entry: GuideCoverageEntry | undefined): boolean {
-  return Boolean(entry?.confirmed && entry.writtenReference?.trim() && entry.evidenceSha256 && SHA256_HEX.test(entry.evidenceSha256));
-}
-
-/**
- * Written guide coverage per Aptera date: set `confirmed`, the written reference and the evidence hash only
- * when the supplier confirms in writing that a licensed guide covers that exact date (named guides are not
- * needed). Use the ops worktree's `node scripts/file-supplier-evidence.mjs emit-coverage` to produce the
- * entries from owner-confirmed evidence; never edit a date to `confirmed: true` by hand without its hash.
- */
-export const APTERA_GUIDE_COVERAGE: Readonly<Record<string, GuideCoverageEntry>> = Object.fromEntries(
-  [
-    "2027-05-06", "2027-05-12", "2027-05-19", "2027-06-02", "2027-06-11", "2027-06-14", "2027-07-09", "2027-07-23",
-    "2027-08-05", "2027-08-30", "2027-09-03", "2027-09-15", "2027-09-23", "2027-10-06", "2027-10-15", "2027-10-21",
-  ].map((date) => [date, { confirmed: false, writtenReference: null, evidenceSha256: null }]),
-);
 
 const APTERA_CONFIRMED_VEHICLES: VehicleAvailability = { minivan6: "confirmed", sprinter10: "confirmed", sprinter19: "manual_only" };
 
-const VEHICLE_NOTE =
-  "Supplier confirmed (relayed by the owner, 2026-10-30) a 10-seat vehicle for this date, changeable up or down in size to fit bookings: 1–6 seats on the 6-seat minivan, 7–10 on the 10-seat Sprinter. One vehicle only. Owner states the written email confirmation was received; copy and reference to be filed.";
+const VEHICLE_NOTE = `Flexible vehicle up to ten passengers for this date (${OWNER_CONFIRMED_LABEL}): 1–6 seats on the 6-seat minivan, 7–10 on the 10-seat Sprinter. One vehicle only.`;
 
 function tier1(
   date: string,
@@ -160,7 +127,6 @@ function tier1(
       notes: [VEHICLE_NOTE, GUIDE_NOTE],
       vehicles: APTERA_CONFIRMED_VEHICLES,
       vehicleConfirmation: APTERA_VEHICLE_CONFIRMATION,
-      guideReservationVerified: guideCoverageVerified(APTERA_GUIDE_COVERAGE[date]),
     },
     "Tier 1 supplier list (Chania 2027 analysis, cruisetimetables.com scrape 2026-08-09); re-checked against the raw source and the owner's confirmed list 2026-10-30",
   );
@@ -201,18 +167,8 @@ const APTERA_ROWS_2027: readonly DepartureConfig[] = [
   tier1("2027-10-21", "Explorer of the Seas", "explorer-of-the-seas", "Royal Caribbean Cruises", "08:00", "17:00", EXPLORER_SPELLING),
 ];
 
-const APTERA_COVERED_DATES = APTERA_ROWS_2027.filter((d) => d.supplier.guideReservationVerified).length;
-
-/** No Aptera date sells until written guide coverage is confirmed for all 16. */
-export const APTERA_GUIDE_RELEASE_GATE: ReleaseGate = {
-  id: "aptera-2027-written-guide-coverage",
-  open: APTERA_COVERED_DATES === APTERA_ROWS_2027.length,
-  requirement: "Written guide coverage confirmed for all 16 Aptera 2027 dates",
-  coveredDates: APTERA_COVERED_DATES,
-  requiredDates: APTERA_ROWS_2027.length,
-};
-
-export const APTERA_DEPARTURES_2027: readonly DepartureConfig[] = APTERA_ROWS_2027.map((d) => ({ ...d, releaseGate: APTERA_GUIDE_RELEASE_GATE }));
+/** Every real Aptera date sells only under an owner approval plus the owner's per-date release (D1). */
+export const APTERA_DEPARTURES_2027: readonly DepartureConfig[] = APTERA_ROWS_2027.map((d) => ({ ...d, launchControl: "owner_approval" as const }));
 
 const THREE_TOUR_SOURCE = "Chania 2027 three-tour analysis (cruisetimetables.com raw pages, 2026-10)";
 
@@ -347,6 +303,13 @@ export const APTERA_TEST_DEPARTURES: readonly DepartureConfig[] = [
   withFlexibleVehicle(
     testDeparture("TEST-APT-2027-06-23-FLEX", "2027-06-23", "Flexible Vehicle", SPRINTER_CONFIRMED, "07:00", "16:00", {
       resourcePool: TEST_POOL_APTERA_FLEX,
+    }),
+  ),
+  // Owner-controlled like the 16 real dates: sells only under a (TEST) owner approval plus a release in D1.
+  withFlexibleVehicle(
+    testDeparture("TEST-APT-2027-06-24-OWNER", "2027-06-24", "Owner Approval Gate", SPRINTER_CONFIRMED, "08:00", "18:00", {
+      launchControl: "owner_approval",
+      sellable: { approved: false, approvedBy: null, approvedAt: null },
     }),
   ),
 ];

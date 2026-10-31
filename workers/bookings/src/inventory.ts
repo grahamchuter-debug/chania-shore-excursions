@@ -24,6 +24,7 @@ import {
   isGuardAbort,
   type ClaimContext,
 } from "./resources";
+import { releasedUnderActiveApprovalSql } from "./owner-approvals";
 
 type DbEnv = { DB: D1Database };
 
@@ -224,6 +225,8 @@ async function acquireSeatsWithClaims(
   nowIso: string,
 ): Promise<boolean> {
   const claim = { departureId: args.departureId, bookingReference: args.bookingReference, seats: args.seats, nowIso };
+  // A paid booking arriving without a hold is still secured if it fits; ops then sees the sale-block alert.
+  const releaseProduct = (args.status ?? "held") === "held" ? args.resources.ownerRelease?.productId ?? null : null;
   try {
     await env.DB.batch([
       ...claimStatements(env, args.resources, claim),
@@ -232,7 +235,8 @@ async function acquireSeatsWithClaims(
          SELECT ?5, ?1, ?2, ?3, ?6, ?7, NULL, ?4, ?4
          WHERE ?8 - (SELECT COALESCE(SUM(seats), 0) FROM seat_holds
                      WHERE departure_id = ?1 AND (status = 'paid' OR (status = 'held' AND expires_at > ?4))) >= ?3
-           AND ${claimsCoverSql("?9")}`,
+           AND ${claimsCoverSql("?9")}
+           AND (?10 IS NULL OR ${releasedUnderActiveApprovalSql("?10", "?1")})`,
       ).bind(
         args.departureId,
         args.bookingReference,
@@ -243,6 +247,7 @@ async function acquireSeatsWithClaims(
         args.expiresAt.toISOString(),
         args.capacity,
         guideThreshold(args.resources),
+        releaseProduct,
       ),
       ...guardStatements(env, args.bookingReference, false),
       allocationStatement(env, { departureId: args.departureId }, args.now),

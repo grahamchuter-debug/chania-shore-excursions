@@ -295,11 +295,11 @@ describe("checkout: inventory", () => {
 });
 
 describe("checkout: departure rules", () => {
-  it("refuses every real 2027 Aptera departure while guide coverage is unverified, even with the vehicle confirmed", async () => {
+  it("refuses every real 2027 Aptera departure without an owner approval and release, even with the vehicle confirmed", async () => {
     for (const d of APTERA_DEPARTURES_2027) {
       const res = await checkout(body({ departureId: d.id, guests: { adults: 4, children: 0, infants: 0 } }));
       expect(res.status).toBe(409);
-      expect(res.json.code).toBe("GUIDE_NOT_CONFIRMED");
+      expect(res.json.code).toBe("NOT_OWNER_APPROVED");
     }
     expect(stripe.createCalls).toHaveLength(0);
   });
@@ -665,7 +665,7 @@ describe("availability endpoint", () => {
     expect(one).toMatchObject({ status: "few_left", seatsRemaining: 1 });
     const core = APTERA_DEPARTURES_2027.find((d) => d.planStatus === "core")!;
     const real = res.json.departures.find((d: Json) => d.id === core.id);
-    expect(real).toMatchObject({ status: "not_open", blockCode: "GUIDE_NOT_CONFIRMED", seatsRemaining: null, seatCap: 0 });
+    expect(real).toMatchObject({ status: "not_open", blockCode: "NOT_OWNER_APPROVED", seatsRemaining: null, seatCap: 0 });
     expect(res.json.pricing).toMatchObject({ adult: 169, child: 169, infant: 169, proposedNotApproved: false });
     expect(res.json.inclusions).toMatchObject({ admissionAcknowledgement: null });
     expect(res.json.inclusions.summary).toMatch(/admission is included/i);
@@ -680,7 +680,7 @@ describe("availability endpoint", () => {
     expect(res.json.departures.some((d: Json) => d.testOnly)).toBe(false);
     // All 16 supplier-confirmed vehicle dates are listed, none open for booking.
     expect(res.json.departures.map((d: Json) => d.id)).toEqual(APTERA_DEPARTURES_2027.map((d) => d.id));
-    expect(res.json.departures.every((d: Json) => d.status === "not_open" && d.blockCode === "GUIDE_NOT_CONFIRMED")).toBe(true);
+    expect(res.json.departures.every((d: Json) => d.status === "not_open" && d.blockCode === "NOT_OWNER_APPROVED")).toBe(true);
   });
 });
 
@@ -753,8 +753,9 @@ describe("2027 departure configuration", () => {
       expect(d.testOnly).toBeFalsy();
       expect(d.sellable.approved).toBe(false);
       expect(weekdayOf(d.date)).not.toBe(2);
+      expect(d.launchControl).toBe("owner_approval");
       const block = departureSaleBlock({ departure: d, commercials: APTERA_COMMERCIALS, runtime: "live", now: new Date("2027-01-01T00:00:00Z") });
-      expect(block?.code).toBe("GUIDE_NOT_CONFIRMED");
+      expect(block?.code).toBe("NOT_OWNER_APPROVED");
       expect(returnBufferMinutes(d, APTERA_COMMERCIALS.tourDurationMinutes!)).toBeGreaterThanOrEqual(75);
     }
   });
@@ -765,21 +766,23 @@ describe("2027 departure configuration", () => {
     expect(FALASSARNA_COMMERCIALS.priceApproval.approved).toBe(false);
   });
 
-  it("keeps every date closed until written guide coverage is confirmed for all 16", () => {
+  it("keeps every date closed until the owner approves it AND releases it for sale", () => {
     const now = new Date("2027-01-01T00:00:00Z");
-    for (const d of APTERA_DEPARTURES_2027) {
-      expect(d.releaseGate).toMatchObject({ open: false, coveredDates: 0, requiredDates: 16 });
-    }
-    const covered = (d: (typeof APTERA_DEPARTURES_2027)[number], gateOpen: boolean) => ({
-      ...d,
-      supplier: { ...d.supplier, guideReservationVerified: true },
-      releaseGate: { ...d.releaseGate!, open: gateOpen, coveredDates: gateOpen ? 16 : 1 },
-    });
     const first = APTERA_DEPARTURES_2027[0];
-    // One date covered in writing is not enough: the gate needs all 16.
-    expect(departureSaleBlock({ departure: covered(first, false), commercials: APTERA_COMMERCIALS, runtime: "live", now })?.code).toBe("RELEASE_GATE_CLOSED");
-    // All 16 covered: the guide and gate checks pass; only the per-date sale approval still blocks.
-    expect(departureSaleBlock({ departure: covered(first, true), commercials: APTERA_COMMERCIALS, runtime: "live", now })?.code).toBe("NOT_APPROVED_FOR_SALE");
+    const grant = { approvalId: "OA-1", seatsPerDeparture: 10, maxVehicles: 1, vehicleTypes: ["minivan6", "sprinter10"] as const, licensedGuides: 1, englishGuides: 0 };
+    const block = (ownerLaunch: Parameters<typeof departureSaleBlock>[0]["ownerLaunch"]) =>
+      departureSaleBlock({ departure: first, commercials: APTERA_COMMERCIALS, runtime: "live", now, ownerLaunch })?.code ?? null;
+    expect(block(undefined)).toBe("NOT_OWNER_APPROVED");
+    expect(block({ grant: null, released: true })).toBe("NOT_OWNER_APPROVED");
+    expect(block({ grant, released: false })).toBe("NOT_RELEASED_FOR_SALE");
+    expect(block({ grant: { ...grant, licensedGuides: 0 }, released: true })).toBe("GUIDE_NOT_CONFIRMED");
+    expect(block({ grant: { ...grant, vehicleTypes: ["sprinter19"] }, released: true })).toBe("VEHICLE_NOT_CONFIRMED");
+    expect(block({ grant, released: true })).toBeNull();
+    // The coded per-date flags no longer open or close an owner-controlled date.
+    expect(first.sellable.approved).toBe(false);
+    expect(first.supplier.guideReservationVerified).toBe(false);
+    // Payments off still wins over everything.
+    expect(departureSaleBlock({ departure: first, commercials: APTERA_COMMERCIALS, runtime: "off", now, ownerLaunch: { grant, released: true } })?.code).toBe("BOOKINGS_CLOSED");
   });
 
   it("records the flexible vehicle as supplier confirmed and the guide as reserved with date coverage unverified", () => {
@@ -1448,16 +1451,16 @@ describe("supplier-confirmed flexible vehicle (the 16 Aptera dates)", () => {
     expect(customer.Included).toMatch(/Aptera admission is included/);
     expect(customer["Vehicle status"]).toBeUndefined();
     const ops = Object.fromEntries(departureRows(row, "ops").map((r) => [r.label, r.value]));
-    expect(ops["Vehicle status"]).toMatch(/one flexible vehicle, owner-relayed supplier confirmation 2026-10-30; written reference PENDING, owner states received, copy to be filed/);
-    expect(ops["Guide status"]).toBe("reserved (no written coverage for this date)");
+    expect(ops["Vehicle status"]).toMatch(/one flexible vehicle, owner-relayed supplier confirmation 2026-10-30; written reference none, Owner confirmed — supplier correspondence retained externally/);
+    expect(ops["Guide status"]).toMatch(/^licensed guide per the owner's commercial approval \(owner confirmed — supplier correspondence retained externally\)/);
   });
 });
 
 describe("admin operational status for the 16 Aptera dates", () => {
-  it("shows vehicle supplier-confirmed (copy to be filed), guide pending and the closed release gate on every date", () => {
+  it("shows the flexible vehicle and the owner approval as the source of guide cover on every date", () => {
     for (const d of APTERA_DEPARTURES_2027) {
       expect(operationalStatus(d)).toBe(
-        "vehicle SUPPLIER CONFIRMED (flexible), written ref pending (owner states received; copy to be filed) · guide PENDING (reserved, no written coverage for this date) · release gate CLOSED (0/16 dates with written guide coverage)",
+        "vehicle flexible sprinter10/minivan6 · guide per owner approval · supplier booking confirmation and vehicle/guide assignment are recorded per booking",
       );
     }
   });

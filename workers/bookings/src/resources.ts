@@ -12,7 +12,12 @@ import { VEHICLE_SEATS } from "../../../shared/world-booking/departures";
 
 type DbEnv = { DB: D1Database };
 
-export type ClaimContext = { pool: ResourcePool; guide: GuideRequirement };
+export type ClaimContext = {
+  pool: ResourcePool;
+  guide: GuideRequirement;
+  /** Owner-controlled departure: a new hold is written only while the owner's release is in force. */
+  ownerRelease?: { productId: string };
+};
 
 /** Seats a claimed vehicle provides (SQL expression over a `resource` column). */
 export const CLAIMED_VEHICLE_SEATS_SQL = `CASE resource WHEN 'minivan6' THEN ${VEHICLE_SEATS.minivan6} WHEN 'sprinter10' THEN ${VEHICLE_SEATS.sprinter10} ELSE 0 END`;

@@ -11,6 +11,8 @@ import { allowUnapprovedPriceInTest, scheduledProduct, workerRuntime } from "../
 import { jsonResponse } from "../cors";
 import { departurePaidSummary, seatsTaken } from "../inventory";
 import { abuseResponse, availabilityBurstBlock } from "../abuse";
+import { ownerLaunchStates } from "../owner-approvals";
+import { NO_OWNER_LAUNCH, isOwnerControlled, type OwnerLaunchState } from "../../../../shared/world-booking/owner-approval";
 
 export type DepartureAvailability = {
   id: string;
@@ -32,11 +34,17 @@ export type DepartureAvailability = {
 
 const FEW_LEFT = 2;
 
-async function describeDeparture(env: Env, tour: ChaniaTour, departure: DepartureConfig, now: Date): Promise<DepartureAvailability> {
+async function describeDeparture(
+  env: Env,
+  tour: ChaniaTour,
+  departure: DepartureConfig,
+  now: Date,
+  launch: OwnerLaunchState | null,
+): Promise<DepartureAvailability> {
   const commercials = tour.commercials;
   const summary = await departurePaidSummary(env, departure.id);
   const operating = summary.confirmedBookings > 0;
-  const seatCap = await sellableSeatCap(env, tour, departure, now);
+  const seatCap = await sellableSeatCap(env, tour, departure, now, launch);
   const taken = await seatsTaken(env, departure.id, now);
   const block =
     departureSaleBlock({
@@ -46,6 +54,7 @@ async function describeDeparture(env: Env, tour: ChaniaTour, departure: Departur
       now,
       operating,
       allowUnapprovedPriceInTest: allowUnapprovedPriceInTest(env),
+      ownerLaunch: launch,
     }) ?? (seatCap < 1 && taken === 0 ? resourcesUnavailable() : null);
   const base = {
     id: departure.id,
@@ -90,7 +99,10 @@ export async function handleAvailability(request: Request, env: Env, now = new D
   const runtime = workerRuntime(env);
   const { product, commercials, tour } = scheduled;
   const listed = scheduled.departures.filter((d) => d.planStatus !== "reserve");
-  const departures = await Promise.all(listed.map((d) => describeDeparture(env, tour, d, now)));
+  const launches = await ownerLaunchStates(env, product.id);
+  const departures = await Promise.all(
+    listed.map((d) => describeDeparture(env, tour, d, now, isOwnerControlled(d) ? launches.get(d.id) ?? NO_OWNER_LAUNCH : null)),
+  );
   const priceApproved = commercials.priceApproval.approved;
   const showPrices = runtime !== "off" && (priceApproved || allowUnapprovedPriceInTest(env));
 

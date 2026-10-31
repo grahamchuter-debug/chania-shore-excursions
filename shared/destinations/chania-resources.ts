@@ -1,4 +1,5 @@
 import type { DepartureConfig } from "../world-booking/departures";
+import { OWNER_CONFIRMED_LABEL, isOwnerControlled, type OwnerApprovalGrant } from "../world-booking/owner-approval";
 import { APTERA_DEPARTURES_2027, TEST_POOL_APTERA_FLEX, TEST_POOL_ONE_GUIDE, TEST_POOL_ONE_VEHICLE } from "./chania-departures";
 
 /**
@@ -61,10 +62,10 @@ const TEST_POOLS: Readonly<Record<string, ResourcePool>> = {
 };
 
 /**
- * Confirmed 2027 pools by date. Only the 16 Ancient Aptera dates have a confirmed vehicle: one flexible
+ * Coded 2027 pools by date. Only the 16 Ancient Aptera dates have a confirmed vehicle: one flexible
  * vehicle (counted once via maxVehicles; 6-seat minivan or 10-seat Sprinter as bookings need).
- * A date gets one licensed guide only once written guide coverage is confirmed for it
- * (APTERA_GUIDE_COVERAGE); until then no departure can claim a guide or take seats.
+ * These dates are owner-controlled: the pool a booking can actually claim from is ownerApprovedPool(),
+ * which takes its guides from the active owner approval and never more vehicles than coded here.
  */
 export const CHANIA_RESOURCE_POOLS_2027: Readonly<Record<string, ResourcePool>> = Object.fromEntries(
   APTERA_DEPARTURES_2027.filter((d) => d.supplier.vehicleConfirmation?.status === "supplier_confirmed").map((d) => [
@@ -78,7 +79,7 @@ export const CHANIA_RESOURCE_POOLS_2027: Readonly<Record<string, ResourcePool>> 
       englishGuides: 0,
       verified: true,
       source: `${d.supplier.vehicleConfirmation!.source}: one flexible 10-seat vehicle; ${
-        d.supplier.guideReservationVerified ? "one licensed guide (written coverage confirmed)" : "guide coverage not confirmed in writing for this date"
+        d.supplier.guideReservationVerified ? "one licensed guide (written coverage confirmed)" : "guides come from the owner approval"
       }`,
     },
   ]),
@@ -127,4 +128,33 @@ export function poolSeatCap(pool: PoolCounts, guide: GuideRequirement): number {
   const vehicleSeats = pool.sprinter10 > 0 ? 10 : pool.minivan6 > 0 ? 6 : 0;
   if (!guide || guidesOfKind(pool, guide.kind) > 0) return vehicleSeats;
   return Math.min(vehicleSeats, guide.fromSeats - 1);
+}
+
+/**
+ * The pool an owner-controlled departure claims from: guides from the active owner approval, vehicles of
+ * the approved types limited to the approval's max vehicles and never above the coded pool. No active
+ * approval = an empty pool, so nothing can be claimed or sold.
+ */
+export function ownerApprovedPool(base: ResourcePool, grant: OwnerApprovalGrant | null): ResourcePool {
+  if (!grant) {
+    return { ...base, minivan6: 0, sprinter10: 0, licensedGuides: 0, englishGuides: 0, maxVehicles: 0, verified: false, source: "No active owner approval." };
+  }
+  const allows = (type: "minivan6" | "sprinter10") => grant.vehicleTypes.includes(type);
+  const maxVehicles = Math.min(base.maxVehicles ?? grant.maxVehicles, grant.maxVehicles);
+  return {
+    key: base.key,
+    minivan6: allows("minivan6") ? Math.min(base.minivan6, maxVehicles) : 0,
+    sprinter10: allows("sprinter10") ? Math.min(base.sprinter10, maxVehicles) : 0,
+    maxVehicles,
+    licensedGuides: grant.licensedGuides,
+    englishGuides: grant.englishGuides,
+    verified: true,
+    source: `${OWNER_CONFIRMED_LABEL} (approval ${grant.approvalId})`,
+  };
+}
+
+/** resourcePoolFor(), narrowed to the owner approval for owner-controlled departures. */
+export function claimablePoolFor(departure: DepartureConfig, grant: OwnerApprovalGrant | null): ResourcePool {
+  const base = resourcePoolFor(departure);
+  return isOwnerControlled(departure) ? ownerApprovedPool(base, grant) : base;
 }

@@ -1,5 +1,6 @@
 import { CHANIA_TOURS, findChaniaDeparture, findChaniaTour, tourDepartures, type ChaniaTour } from "../../../shared/destinations/chania-tours";
-import { resourcePoolFor } from "../../../shared/destinations/chania-resources";
+import { claimablePoolFor } from "../../../shared/destinations/chania-resources";
+import { isOwnerControlled, type OwnerLaunchState } from "../../../shared/world-booking/owner-approval";
 import type { BookableProductConfig } from "../../../shared/world-booking/types";
 import type { DepartureCommercials, DepartureConfig, PaymentsRuntime } from "../../../shared/world-booking/departures";
 import { LIVE_PAYMENTS_CODE_ENABLED, bookingsAreEnabled } from "./live-gate";
@@ -66,7 +67,16 @@ export function findDepartureWithTour(
   return findChaniaDeparture(departureId, { includeTestOnly: includeTestDepartures(env) });
 }
 
-/** The shared supplier pool and guide requirement a departure's seats must be covered by. */
-export function claimContext(tour: ChaniaTour, departure: DepartureConfig): ClaimContext {
-  return { pool: resourcePoolFor(departure), guide: tour.guide };
+/**
+ * The shared supplier pool and guide requirement a departure's seats must be covered by. For an
+ * owner-controlled departure the pool is narrowed to the owner approval, and new holds also require the
+ * owner's release to still be in force when the hold is written.
+ */
+export function claimContext(tour: ChaniaTour, departure: DepartureConfig, launch?: OwnerLaunchState | null): ClaimContext {
+  const owner = isOwnerControlled(departure);
+  return {
+    pool: claimablePoolFor(departure, launch?.grant ?? null),
+    guide: tour.guide,
+    ...(owner ? { ownerRelease: { productId: tour.product.id } } : {}),
+  };
 }
