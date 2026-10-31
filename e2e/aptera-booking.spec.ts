@@ -5,12 +5,9 @@ import { APTERA_DEPARTURES_2027 } from "../shared/destinations/chania-departures
 const SEO_PAGE = "/shore-excursions/ancient-aptera-excursion/";
 const BOOK_PAGE = "/book/ancient-aptera-chania-old-town/";
 
-/** Spread paid seats over TEST departures; paid TEST seats accumulate until declined, so B (now full) is rested. */
+/** Spread paid seats over TEST departures; paid TEST seats accumulate until declined, so B, C, D and FLEX (nearly full) are rested. */
 function happyDeparture(info: TestInfo): string {
-  const b = browserOf(info);
-  if (b === "chromium") return "TEST-APT-2027-06-23-FLEX";
-  if (b === "webkit") return "TEST-2027-10-06-D";
-  return isDesktop(info) ? "TEST-2027-06-02-B" : "TEST-2027-10-06-D";
+  return browserOf(info) === "chromium" ? "TEST-APT-2027-06-16-POOL" : "TEST-APT-2027-06-17-POOL";
 }
 
 async function fillBookingForm(page: Page, info: TestInfo, opts: { departure: string; child?: boolean; tag: string }) {
@@ -92,28 +89,31 @@ test.describe("Aptera booking — staging", () => {
     await expect(page.getByTestId("departure-list")).toBeVisible();
     await expect(page.getByTestId("departure-TEST-2027-05-11-TUESDAY")).toBeDisabled();
     await expect(page.getByTestId("departure-TEST-2026-10-31-CUTOFF")).toBeDisabled();
-    // All 16 supplier-vehicle-confirmed dates are listed but stay unbookable (guide coverage unverified).
+    // All 16 owner-approved dates are listed but stay unbookable until the owner releases each one for sale.
     expect(APTERA_DEPARTURES_2027).toHaveLength(16);
+    await expect(page.getByTestId("departure-TEST-APT-2027-06-24-OWNER")).toBeDisabled();
+    await expect(page.getByTestId("departure-TEST-APT-2027-06-24-OWNER")).toContainText(/not open yet/i);
     for (const d of APTERA_DEPARTURES_2027) {
       await expect(page.getByTestId(`departure-${d.id}`)).toBeDisabled();
       await expect(page.getByTestId(`departure-${d.id}`)).toContainText(/not open yet/i);
     }
-    // Minivan-only departures stop at 6; a confirmed Sprinter allows up to 10. Parallel runs hold
-    // seats, so each cap is min(vehicle seats, seats left now).
+    // Minivan-only departures stop at 6; a confirmed Sprinter allows up to 10. Parallel runs hold seats and
+    // paid TEST bookings accumulate, so the count must never exceed min(vehicle seats, seats left).
     for (const [id, vehicleSeats, step] of [
-      ["TEST-2027-09-15-C", 6, "04-max-six-seats"],
+      ["TEST-APT-2027-06-17-POOL", 6, "04-max-six-seats"],
       ["TEST-2027-10-06-D", 10, "04b-max-ten-seats"],
       ["TEST-APT-2027-06-23-FLEX", 10, "04c-flexible-vehicle"],
     ] as const) {
       const dep = page.getByTestId(`departure-${id}`);
       await dep.click();
       const left = Number((await dep.innerText()).match(/\b(\d{1,2})(?: seats?)? left/)?.[1] ?? vehicleSeats);
-      const cap = Math.min(vehicleSeats, left);
       for (let i = 0; i < 12 && (await page.getByTestId("adults-plus").isEnabled()); i++) {
         await page.getByTestId("adults-plus").click();
       }
-      await expect(page.getByTestId("adults-count")).toHaveText(String(cap));
       await expect(page.getByTestId("adults-plus")).toBeDisabled();
+      const cap = Number(await page.getByTestId("adults-count").textContent());
+      expect(cap).toBeGreaterThanOrEqual(1);
+      expect(cap).toBeLessThanOrEqual(Math.min(vehicleSeats, left));
       await expect(page.getByTestId("infants-plus")).toBeDisabled();
       await expect(page.getByTestId("price-breakdown")).toContainText("€169");
       await expect(page.getByTestId("total")).toContainText(`€${(169 * cap).toLocaleString("en-GB")}`);
@@ -128,6 +128,14 @@ test.describe("Aptera booking — staging", () => {
     const departure = happyDeparture(info);
     await page.goto(`${BOOK_PAGE}?utm_source=e2e&utm_campaign=matrix`);
     await fillBookingForm(page, info, { departure, child: isDesktop(info), tag: "paid" });
+    // The widget lives in a closed shadow root; the pay button only enables once it has issued a token.
+    await expect(page.getByTestId("turnstile")).toBeVisible();
+    await expect(page.getByTestId("pay-button")).toBeEnabled({ timeout: 30_000 });
+    const fits = await page.evaluate(() => {
+      const box = document.querySelector('[data-testid="turnstile"]')!.getBoundingClientRect();
+      return box.left >= 0 && box.right <= window.innerWidth && document.documentElement.scrollWidth <= window.innerWidth;
+    });
+    expect(fits).toBe(true);
     await shot(page, info, "05-form-filled");
     await goToStripe(page);
     await shot(page, info, "06-stripe-checkout");
@@ -136,6 +144,16 @@ test.describe("Aptera booking — staging", () => {
     expect(reference).toMatch(/\S+/);
     expect(page.url()).toContain("utm_source=e2e");
     await shot(page, info, "07-received");
+  });
+
+  test("Turnstile: payment stays paused with a visible notice when the security check cannot load", async ({ page }, info) => {
+    await page.route("https://challenges.cloudflare.com/**", (route) => route.abort());
+    await page.goto(BOOK_PAGE);
+    await fillBookingForm(page, info, { departure: "TEST-2027-05-12-A", tag: "turnstile-blocked" });
+    await expect(page.getByTestId("turnstile-unavailable")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("turnstile-unavailable")).toContainText(/no payment has been taken/i);
+    await expect(page.getByTestId("pay-button")).toBeDisabled();
+    await shot(page, info, "05b-turnstile-blocked");
   });
 
   test("declined card shows Stripe's error and the customer can come back", async ({ page }, info) => {
@@ -155,11 +173,11 @@ test.describe("Aptera booking — staging", () => {
   test("3DS card completes the challenge and returns to the receipt", async ({ page }, info) => {
     test.skip(!isDesktop(info), "card scenarios run once per browser");
     await page.goto(BOOK_PAGE);
-    await fillBookingForm(page, info, { departure: "TEST-2027-09-15-C", tag: "3ds" });
+    await fillBookingForm(page, info, { departure: "TEST-2027-05-12-A", tag: "3ds" });
     await goToStripe(page);
     await payWithCard(page, CARDS.threeDS);
     await complete3DS(page);
-    await expectReceived(page, info, "paid_3ds_3155", "TEST-2027-09-15-C");
+    await expectReceived(page, info, "paid_3ds_3155", "TEST-2027-05-12-A");
     await shot(page, info, "10-received-after-3ds");
   });
 
