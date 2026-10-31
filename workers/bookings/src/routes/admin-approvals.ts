@@ -3,7 +3,7 @@
  * rest of /admin). Approval records what the owner states about a supplier agreement; release is the
  * separate, explicit step that opens one departure for sale. Every change is audited (owner-approvals.ts).
  */
-import { OWNER_CONFIRMED_LABEL, isOwnerControlled, parseVehicleTypes, APPROVED_VEHICLE_TYPES } from "../../../../shared/world-booking/owner-approval";
+import { OWNER_CONFIRMED_LABEL, RISK_ACCEPTED_LABEL, isOwnerControlled, parseVehicleTypes, APPROVED_VEHICLE_TYPES } from "../../../../shared/world-booking/owner-approval";
 import { VEHICLE_LABELS, departureSaleBlock, type VehicleKey } from "../../../../shared/world-booking/departures";
 import { allowUnapprovedPriceInTest, scheduledProducts, workerRuntime } from "../catalogue";
 import { departurePaidSummary } from "../inventory";
@@ -16,10 +16,12 @@ import {
   listSupplierTerms,
   markAttachmentInspected,
   ownerLaunchStates,
+  recordRiskAcceptance,
   recordSupplierTerms,
   releaseDepartureForSale,
   revokeOwnerApproval,
   withdrawDepartureFromSale,
+  withdrawRiskAcceptance,
   type ApprovalResult,
   type ApprovalView,
 } from "../owner-approvals";
@@ -35,6 +37,8 @@ const NOTICES: Record<string, string> = {
   withdrawn: "Departure withdrawn from sale. Existing bookings are unaffected.",
   attached: "Attachment fingerprint recorded. The file itself is not stored here.",
   inspected: "Attachment marked as inspected by you.",
+  risk_accepted: "Owner risk acceptance recorded. Releases under this approval rest on your acceptance, not on a document check.",
+  risk_withdrawn: "Risk acceptance withdrawn. Dates released only on its basis have been withdrawn from sale.",
 };
 
 export function isApprovalsPath(path: string): boolean {
@@ -61,12 +65,57 @@ function documentationText(v: ApprovalView): string {
   return `${OWNER_CONFIRMED_LABEL}. ${inspected.length} attached cop${inspected.length === 1 ? "y" : "ies"} inspected (${inspected.map((t) => `${t.file_name} by ${t.inspected_by}`).join("; ")}).`;
 }
 
+/** Supplier basis for releasing dates (migration 0014): inspected document, owner risk acceptance, or none. */
+function supplierBasisText(v: ApprovalView): string {
+  const inspected = v.attachments.filter((t) => t.inspected_at).length;
+  if (inspected) return `Supplier document inspected (${inspected} cop${inspected === 1 ? "y" : "ies"}).`;
+  const risk = v.riskAcceptances.find((r) => r.status === "active");
+  if (risk) return `${RISK_ACCEPTED_LABEL} (${risk.accepted_by}, ${risk.acceptance_date}).`;
+  return "MISSING: no inspected supplier document and no owner risk acceptance. No date can be released under this approval yet.";
+}
+
+function hasSupplierBasis(v: ApprovalView): boolean {
+  return v.attachments.some((t) => t.inspected_at) || v.riskAcceptances.some((r) => r.status === "active");
+}
+
+function riskSection(v: ApprovalView): string {
+  const a = v.approval;
+  const rows = v.riskAcceptances.length
+    ? `<table><thead><tr><th>Acceptance</th><th>Missing / not inspected</th><th>Owner statement</th><th>Status</th></tr></thead><tbody>${v.riskAcceptances
+        .map(
+          (r) => `<tr><td class="small"><span class="mono">${escapeHtml(r.id)}</span><br>${escapeHtml(r.label)}<br>${escapeHtml(r.accepted_by)}, ${escapeHtml(r.acceptance_date)}<br>recorded ${escapeHtml(r.recorded_at)} by ${escapeHtml(r.recorded_by)}</td><td class="small">${escapeHtml(r.missing_items)}</td><td class="small">${escapeHtml(r.owner_statement)}</td><td class="small">${
+            r.status === "active"
+              ? `ACTIVE<form class="inline-form" method="POST" action="/admin/approvals/risk-acceptances/${encodeURIComponent(r.id)}/withdraw"><input type="text" name="reason" maxlength="300" placeholder="Reason (required)" required><label class="small"><input type="checkbox" name="confirmWithdraw" value="yes" required> Withdraw dates that rely on it</label><button class="btn btn-secondary btn-small" type="submit">Withdraw</button></form>`
+              : `WITHDRAWN ${escapeHtml(r.withdrawn_at ?? "")} by ${escapeHtml(r.withdrawn_by ?? "")}: ${escapeHtml(r.withdraw_reason ?? "")}`
+          }</td></tr>`,
+        )
+        .join("")}</tbody></table>`
+    : `<p class="muted">No owner risk acceptance recorded.</p>`;
+  const form =
+    a.status === "active"
+      ? `<form method="POST" action="/admin/approvals/${encodeURIComponent(a.id)}/risk-acceptance">
+        <div class="form-grid">
+          <label for="ra-owner-${escapeHtml(a.id)}">Owner</label><input id="ra-owner-${escapeHtml(a.id)}" name="acceptedBy" maxlength="120" required>
+          <label for="ra-date-${escapeHtml(a.id)}">Date</label><input id="ra-date-${escapeHtml(a.id)}" name="acceptanceDate" type="date" value="${new Date().toISOString().slice(0, 10)}" required>
+          <label for="ra-missing-${escapeHtml(a.id)}">Missing or not inspected</label><textarea id="ra-missing-${escapeHtml(a.id)}" name="missingItems" rows="3" maxlength="1000" required placeholder="e.g. written rate confirmation, supplier licence number, insurance certificate"></textarea>
+          <label for="ra-statement-${escapeHtml(a.id)}">Why you accept it</label><textarea id="ra-statement-${escapeHtml(a.id)}" name="ownerStatement" rows="3" maxlength="2000" required></textarea>
+          <span></span><label class="small"><input type="checkbox" name="ownerAccepts" value="yes" required> As the owner I accept the commercial risk of selling these dates without inspected supplier documents. This is not a document check.</label>
+        </div>
+        <div class="actions"><button class="btn btn-secondary btn-small" type="submit">Record owner risk acceptance</button></div>
+      </form>`
+      : "";
+  return `<h2 style="margin-top:16px">Supplier basis for releases</h2>
+    <p class="muted">A date can be released only when this approval has an attached copy marked "I have read this copy", or an owner risk acceptance labelled <strong>${escapeHtml(RISK_ACCEPTED_LABEL)}</strong>.</p>
+    ${rows}${form}`;
+}
+
 function approvalCard(v: ApprovalView): string {
   const a = v.approval;
   const path = `/admin/approvals/${encodeURIComponent(a.id)}`;
   const rows: Array<[string, string]> = [
     ["Status", a.status === "active" ? "ACTIVE" : `REVOKED ${a.revoked_at ?? ""} by ${a.revoked_by ?? "?"}: ${a.revoke_reason ?? ""}`],
     ["Documentation", documentationText(v)],
+    ["Supplier basis", supplierBasisText(v)],
     ["Owner", a.owner_name],
     ["Approval date", a.approval_date],
     ["Supplier", `${a.supplier_name} (${a.supplier_id})`],
@@ -86,7 +135,7 @@ function approvalCard(v: ApprovalView): string {
           }</td></tr>`,
         )
         .join("")}</tbody></table>`
-    : `<p class="muted">No attachments. Attaching correspondence is optional and never required to sell.</p>`;
+    : `<p class="muted">No attachments. An inspected copy is one way to give releases a supplier basis; an owner risk acceptance is the other.</p>`;
   const activeForms =
     a.status === "active"
       ? `<h2 style="margin-top:16px">Attach a copy (optional)</h2>
@@ -110,6 +159,7 @@ function approvalCard(v: ApprovalView): string {
     <dl>${rows.map(([k, val]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(val)}</dd>`).join("")}</dl>
     <h2 style="margin-top:16px">Attachments</h2>
     ${attachments}
+    ${riskSection(v)}
     ${activeForms}
   </div>`;
 }
@@ -118,6 +168,8 @@ async function approvalsPage(url: URL, env: Env, actor: string): Promise<Respons
   const notice = NOTICES[url.searchParams.get("notice") ?? ""];
   const runtime = workerRuntime(env);
   const now = new Date();
+  const approvals = await listOwnerApprovals(env);
+  const basisOk = new Map(approvals.map((v) => [v.approval.id, hasSupplierBasis(v)]));
   const sections: string[] = [];
   for (const scheduled of ownerControlledProducts(env)) {
     const launches = await ownerLaunchStates(env, scheduled.product.id);
@@ -144,7 +196,9 @@ async function approvalsPage(url: URL, env: Env, actor: string): Promise<Respons
       const hidden = `<input type="hidden" name="productId" value="${escapeHtml(scheduled.product.id)}"><input type="hidden" name="departureId" value="${escapeHtml(d.id)}">`;
       const action = launch.released
         ? `<form class="inline-form" method="POST" action="/admin/approvals/withdraw">${hidden}<input type="text" name="reason" maxlength="200" placeholder="Reason (optional)"><button class="btn btn-secondary btn-small" type="submit">Withdraw from sale</button></form>`
-        : launch.grant
+        : launch.grant && !basisOk.get(launch.grant.approvalId)
+          ? `<span class="small">Needs a supplier basis first: inspect an attached copy or record an owner risk acceptance on <a href="#${escapeHtml(launch.grant.approvalId)}">the approval</a></span>`
+          : launch.grant
           ? `<form class="inline-form" method="POST" action="/admin/approvals/release">${hidden}<label class="small"><input type="checkbox" name="confirmRelease" value="yes" required> Open this date for ${runtime === "live" ? "LIVE customer payments" : `sale (${runtime} mode)`}</label><button class="btn btn-primary btn-small" type="submit">Release for sale</button></form>`
           : `<span class="small">Needs an owner approval first</span>`;
       rows.push(`<tr>
@@ -164,7 +218,6 @@ async function approvalsPage(url: URL, env: Env, actor: string): Promise<Respons
       <div class="table-scroll"><table><thead><tr><th>Departure</th><th>Date / ship</th><th>Owner approval</th><th>Sale release</th><th>Sale gate now</th><th>Action</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
     </div>`);
   }
-  const approvals = await listOwnerApprovals(env);
   const audit = await listApprovalAudit(env, 100);
   const auditRows = audit
     .map(
@@ -322,6 +375,31 @@ export async function handleApprovalsPost(request: Request, path: string, env: E
   if (inspect) {
     const form = await readForm(request);
     return done(await markAttachmentInspected(env, decodeURIComponent(inspect[1]!), form.get("note") ?? "", actor, "access"), "inspected", actor);
+  }
+  const withdrawRisk = path.match(/^\/admin\/approvals\/risk-acceptances\/([^/]+)\/withdraw$/);
+  if (withdrawRisk) {
+    const form = await readForm(request);
+    if (form.get("confirmWithdraw") !== "yes") return errorPage("Confirmation required", "Tick the box to confirm the withdrawal.", 400, actor);
+    return done(await withdrawRiskAcceptance(env, decodeURIComponent(withdrawRisk[1]!), form.get("reason") ?? "", actor, "access"), "risk_withdrawn", actor);
+  }
+  const risk = path.match(/^\/admin\/approvals\/([^/]+)\/risk-acceptance$/);
+  if (risk) {
+    const approvalId = decodeURIComponent(risk[1]!);
+    const form = await readForm(request);
+    const result = await recordRiskAcceptance(
+      env,
+      {
+        approvalId,
+        acceptedBy: form.get("acceptedBy") ?? "",
+        acceptanceDate: form.get("acceptanceDate") ?? "",
+        missingItems: form.get("missingItems") ?? "",
+        ownerStatement: form.get("ownerStatement") ?? "",
+        ownerAccepts: form.get("ownerAccepts") === "yes",
+      },
+      actor,
+      "access",
+    );
+    return done(result, "risk_accepted", actor, `#${encodeURIComponent(approvalId)}`);
   }
   const action = path.match(/^\/admin\/approvals\/([^/]+)\/(revoke|attachments)$/);
   if (action) {

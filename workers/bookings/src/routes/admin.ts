@@ -26,6 +26,7 @@ import { returnBufferMinutes } from "../../../../shared/world-booking/departures
 import { OWNER_CONFIRMED_LABEL, isOwnerControlled, type OwnerLaunchState } from "../../../../shared/world-booking/owner-approval";
 import { launchStateFor } from "../owner-approvals";
 import { handleApprovalsGet, handleApprovalsPost, isApprovalsPath } from "./admin-approvals";
+import { EMAIL_TEST_PATH, emailTestPage, sendEmailTest } from "./admin-email-test";
 import {
   VEHICLE_LABELS,
   departureCapacity,
@@ -87,7 +88,7 @@ function securityHeaders(): Record<string, string> {
 
 export function htmlPage(title: string, body: string, actor: string | null, status = 200): Response {
   const signedIn = actor
-    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/admin/departures">Departures &amp; alerts</a> · <a href="/admin/approvals">Owner approvals &amp; sale release</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
+    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/admin/departures">Departures &amp; alerts</a> · <a href="/admin/approvals">Owner approvals &amp; sale release</a> · <a href="/admin/email-test">Email test</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
     : "";
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -657,6 +658,7 @@ export async function handleAdminRequest(request: Request, env: Env): Promise<Re
     if (path === "/admin/bookings") return searchPage(url, env, actor);
     if (path === "/admin/departures") return departuresPage(env, actor);
     if (isApprovalsPath(path)) return handleApprovalsGet(url, path, env, actor);
+    if (path === EMAIL_TEST_PATH) return emailTestPage(env, actor);
     const match = path.match(/^\/admin\/bookings\/([^/]+)$/);
     if (match) {
       const reference = normaliseReference(match[1]!);
@@ -671,6 +673,12 @@ export async function handleAdminRequest(request: Request, env: Env): Promise<Re
         return errorPage("Request blocked", "Actions must be submitted from the admin page itself.", 403, actor);
       }
       return handleApprovalsPost(request, path, env, actor);
+    }
+    if (path === EMAIL_TEST_PATH) {
+      if (!isSameOriginPost(request)) {
+        return errorPage("Request blocked", "Actions must be submitted from the admin page itself.", 403, actor);
+      }
+      return sendEmailTest(request, env, actor);
     }
     const match = path.match(/^\/admin\/bookings\/([^/]+)\/(confirm|decline)$/);
     if (match) {

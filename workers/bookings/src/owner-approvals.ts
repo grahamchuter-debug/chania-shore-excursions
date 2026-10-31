@@ -3,12 +3,14 @@
  *
  * Every write runs in one D1 batch together with its owner_approval_audit row, so a change without an
  * audit entry cannot happen. Approvals are revoked, never deleted; releases are withdrawn, never deleted.
- * The triggers in 0013 enforce the same rules for any SQL run outside this module.
+ * The triggers in 0013 enforce the same rules for any SQL run outside this module. Owner risk acceptances
+ * (0014) are their own append-only record; a release needs one of them or an inspected attachment.
  */
 import {
   APPROVED_VEHICLE_TYPES,
   NO_OWNER_LAUNCH,
   OWNER_CONFIRMED_LABEL,
+  RISK_ACCEPTED_LABEL,
   isOwnerControlled,
   parseVehicleTypes,
   type ApprovedVehicleType,
@@ -80,6 +82,31 @@ export type AttachmentRow = {
   inspected_at: string | null;
   inspection_note: string | null;
 };
+
+export type RiskAcceptanceRow = {
+  id: string;
+  approval_id: string;
+  product_id: string;
+  risk: "supplier_documents";
+  label: string;
+  missing_items: string;
+  owner_statement: string;
+  accepted_by: string;
+  acceptance_date: string;
+  recorded_by: string;
+  source: string;
+  recorded_at: string;
+  status: "active" | "withdrawn";
+  withdrawn_by: string | null;
+  withdrawn_at: string | null;
+  withdraw_reason: string | null;
+};
+
+/** What a sale release under an approval rests on (migration 0014): a document check or the owner's risk. */
+export type SupplierBasis =
+  | { kind: "inspected"; inspectedFiles: number }
+  | { kind: "risk_accepted"; acceptanceId: string; acceptedBy: string; acceptanceDate: string }
+  | { kind: "missing" };
 
 export type ApprovalAuditRow = {
   id: number;
@@ -351,19 +378,108 @@ export async function releaseDepartureForSale(
   if (!isOwnerControlled(departure)) return { ok: false, status: 400, message: "This departure is not owner-controlled." };
   const approval = await env.DB.prepare(COVERING_APPROVALS_SQL).bind(productId, departureId).first<CoveringRow>();
   if (!approval) return { ok: false, status: 409, message: "No active owner approval covers this departure. Record the approval first." };
+  if ((await supplierBasis(env, approval.id)).kind === "missing") return { ok: false, status: 409, message: SUPPLIER_BASIS_MISSING };
   const at = now.toISOString();
   const note = clean(reason ?? "", 300) || null;
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO departure_sale_releases (product_id, departure_id, status, approval_id, changed_by, changed_at, reason)
+         VALUES (?1, ?2, 'released', ?3, ?4, ?5, ?6)
+         ON CONFLICT(product_id, departure_id) DO UPDATE SET
+           status = 'released', approval_id = excluded.approval_id, changed_by = excluded.changed_by,
+           changed_at = excluded.changed_at, reason = excluded.reason`,
+      ).bind(productId, departureId, approval.id, actor, at, note),
+      auditStatement(env, { approvalId: approval.id, productId, departureId, action: "departure_released", actor, source, detail: note, at }),
+    ]);
+  } catch (err) {
+    if (/supplier document or an owner risk acceptance/.test(String(err))) return { ok: false, status: 409, message: SUPPLIER_BASIS_MISSING };
+    throw err;
+  }
+  return { ok: true, id: approval.id };
+}
+
+export const SUPPLIER_BASIS_MISSING =
+  "This approval has no inspected supplier document and no owner risk acceptance. Mark an attached copy as read, or record an owner risk acceptance, before releasing a date.";
+
+export async function supplierBasis(env: DbEnv, approvalId: string): Promise<SupplierBasis> {
+  const inspected = await env.DB.prepare(`SELECT COUNT(*) AS n FROM owner_approval_attachments WHERE approval_id = ? AND inspected_at IS NOT NULL`)
+    .bind(approvalId)
+    .first<{ n: number }>();
+  if (Number(inspected?.n ?? 0) > 0) return { kind: "inspected", inspectedFiles: Number(inspected!.n) };
+  const risk = await env.DB.prepare(
+    `SELECT id, accepted_by, acceptance_date FROM owner_risk_acceptances WHERE approval_id = ? AND status = 'active' ORDER BY recorded_at DESC LIMIT 1`,
+  )
+    .bind(approvalId)
+    .first<{ id: string; accepted_by: string; acceptance_date: string }>();
+  if (risk) return { kind: "risk_accepted", acceptanceId: risk.id, acceptedBy: risk.accepted_by, acceptanceDate: risk.acceptance_date };
+  return { kind: "missing" };
+}
+
+export type RiskAcceptanceInput = {
+  approvalId: string;
+  acceptedBy: string;
+  acceptanceDate: string;
+  missingItems: string;
+  ownerStatement: string;
+  ownerAccepts: boolean;
+};
+
+/**
+ * Records that the owner proceeds without inspected supplier documents for one approval. Labelled
+ * RISK_ACCEPTED_LABEL; it closes the supplier-basis requirement for releases, never claims a document check.
+ */
+export async function recordRiskAcceptance(env: DbEnv, input: RiskAcceptanceInput, actor: string, source: AuditSource, now = new Date()): Promise<ApprovalResult> {
+  if (!input.ownerAccepts) return { ok: false, status: 400, message: "Tick the owner risk acceptance to record it." };
+  const approval = await env.DB.prepare(`SELECT id, product_id, status FROM owner_approvals WHERE id = ?`).bind(clean(input.approvalId, 140)).first<{ id: string; product_id: string; status: string }>();
+  if (!approval) return { ok: false, status: 404, message: "Approval not found." };
+  if (approval.status !== "active") return { ok: false, status: 409, message: "This approval is revoked." };
+  const acceptedBy = clean(input.acceptedBy, 120);
+  const date = clean(input.acceptanceDate, 10);
+  const missing = clean(input.missingItems, 1000);
+  const statement = clean(input.ownerStatement, 2000);
+  if (!acceptedBy) return { ok: false, status: 400, message: "Owner name is required." };
+  if (!DATE_PATTERN.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) return { ok: false, status: 400, message: "Acceptance date must be YYYY-MM-DD." };
+  if (!missing) return { ok: false, status: 400, message: "List the supplier documents that are missing or not inspected." };
+  if (!statement) return { ok: false, status: 400, message: "Record why you accept proceeding without them." };
+  const id = `RA-${crypto.randomUUID().slice(0, 12)}`;
+  await env.DB.prepare(
+    `INSERT INTO owner_risk_acceptances (id, approval_id, product_id, risk, label, missing_items, owner_statement, accepted_by, acceptance_date, recorded_by, source, recorded_at, status)
+     VALUES (?1, ?2, ?3, 'supplier_documents', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active')`,
+  )
+    .bind(id, approval.id, approval.product_id, RISK_ACCEPTED_LABEL, missing, statement, acceptedBy, date, actor, source, now.toISOString())
+    .run();
+  return { ok: true, id };
+}
+
+/**
+ * Withdraws a risk acceptance. If nothing else supports the approval (no inspected document, no other
+ * active acceptance), every date released under it is withdrawn from sale in the same transaction.
+ */
+export async function withdrawRiskAcceptance(env: DbEnv, acceptanceId: string, reason: string, actor: string, source: AuditSource, now = new Date()): Promise<ApprovalResult> {
+  const why = clean(reason, 500);
+  if (!why) return { ok: false, status: 400, message: "Give a reason for withdrawing the risk acceptance." };
+  const row = await env.DB.prepare(`SELECT * FROM owner_risk_acceptances WHERE id = ?`).bind(acceptanceId).first<RiskAcceptanceRow>();
+  if (!row) return { ok: false, status: 404, message: "Risk acceptance not found." };
+  if (row.status !== "active") return { ok: false, status: 409, message: "This risk acceptance is already withdrawn." };
+  const at = now.toISOString();
+  const unsupported = `NOT EXISTS (SELECT 1 FROM owner_approval_attachments WHERE approval_id = ?1 AND inspected_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM owner_risk_acceptances WHERE approval_id = ?1 AND status = 'active' AND id <> ?2)`;
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO departure_sale_releases (product_id, departure_id, status, approval_id, changed_by, changed_at, reason)
-       VALUES (?1, ?2, 'released', ?3, ?4, ?5, ?6)
-       ON CONFLICT(product_id, departure_id) DO UPDATE SET
-         status = 'released', approval_id = excluded.approval_id, changed_by = excluded.changed_by,
-         changed_at = excluded.changed_at, reason = excluded.reason`,
-    ).bind(productId, departureId, approval.id, actor, at, note),
-    auditStatement(env, { approvalId: approval.id, productId, departureId, action: "departure_released", actor, source, detail: note, at }),
+      `INSERT INTO owner_approval_audit (approval_id, product_id, departure_id, action, actor, source, detail, created_at)
+       SELECT approval_id, product_id, departure_id, 'departure_withdrawn', ?3, ?4, 'owner risk acceptance withdrawn', ?5
+       FROM departure_sale_releases WHERE approval_id = ?1 AND status = 'released' AND ${unsupported}`,
+    ).bind(row.approval_id, row.id, actor, source, at),
+    env.DB.prepare(
+      `UPDATE departure_sale_releases SET status = 'withdrawn', changed_by = ?3, changed_at = ?4, reason = ?5
+       WHERE approval_id = ?1 AND status = 'released' AND ${unsupported}`,
+    ).bind(row.approval_id, row.id, actor, at, `risk acceptance withdrawn: ${why}`),
+    env.DB.prepare(
+      `UPDATE owner_risk_acceptances SET status = 'withdrawn', withdrawn_by = ?2, withdrawn_at = ?3, withdraw_reason = ?4 WHERE id = ?1 AND status = 'active'`,
+    ).bind(row.id, actor, at, why),
   ]);
-  return { ok: true, id: approval.id };
+  return { ok: true, id: row.id };
 }
 
 /** Takes one departure off sale (existing bookings are unaffected). */
@@ -446,6 +562,7 @@ export type ApprovalView = {
   approval: OwnerApprovalRow;
   departures: ApprovalDepartureRow[];
   attachments: AttachmentRow[];
+  riskAcceptances: RiskAcceptanceRow[];
   terms: SupplierTermsRow | null;
 };
 
@@ -455,10 +572,11 @@ export async function listOwnerApprovals(env: DbEnv, productId?: string): Promis
   for (const approval of approvals) {
     const departures = (await env.DB.prepare(`SELECT * FROM owner_approval_departures WHERE approval_id = ? ORDER BY departure_date, departure_id`).bind(approval.id).all<ApprovalDepartureRow>()).results ?? [];
     const attachments = (await env.DB.prepare(`SELECT * FROM owner_approval_attachments WHERE approval_id = ? ORDER BY added_at`).bind(approval.id).all<AttachmentRow>()).results ?? [];
+    const riskAcceptances = (await env.DB.prepare(`SELECT * FROM owner_risk_acceptances WHERE approval_id = ? ORDER BY recorded_at`).bind(approval.id).all<RiskAcceptanceRow>()).results ?? [];
     const terms = await env.DB.prepare(
       `SELECT id, supplier_id, terms_version, summary, source, recorded_by, recorded_at FROM supplier_terms WHERE id = ?`,
     ).bind(approval.terms_id).first<SupplierTermsRow>();
-    views.push({ approval, departures, attachments, terms: terms ?? null });
+    views.push({ approval, departures, attachments, riskAcceptances, terms: terms ?? null });
   }
   return views;
 }

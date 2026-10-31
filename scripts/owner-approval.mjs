@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 /**
- * Owner approval SQL generator for the bookings D1 database (migration 0013).
+ * Owner approval SQL generator for the bookings D1 database (migrations 0013 and 0014).
  *
  * Writes SQL to a file (default under config/private/sql/, which is gitignored) for
  * `wrangler d1 execute <db> --remote --file <file>`. It never connects to Cloudflare itself.
  * Every statement is idempotent and writes its owner_approval_audit row.
  *
  *   seed            --config=config/private/owner-approval-aptera-2027.json --by="<who records it>"
- *   test-approval   --departure=TEST-APT-2027-06-24-OWNER [--seats=6 --types=minivan6 --licensed=1] --by=...
+ *   test-approval   --departure=TEST-APT-2027-06-24-OWNER [--seats=6 --types=minivan6 --licensed=1 --with-test-risk-acceptance] --by=...
  *   release         --product=<id> --departure=<id> --by=... [--reason=...]
  *   withdraw        --product=<id> --departure=<id> --by=... [--reason=...]
  *   revoke          --approval=<id> --reason=... --by=...
  *   attach          <file> [<file>...] --approval=<id> --by=... [--inspected-by=<name who read it>]
  *   attach-folder   [--folder=config/private/supplier-correspondence] --approval=<id> --by=...
+ *   risk-accept     --approval=<id> --owner="<owner name>" --date=YYYY-MM-DD --missing="<documents missing>" --statement="<why>" --by=...
+ *   risk-withdraw   --acceptance=<RA-id> --reason=... --by=...
  *
+ * A release needs an inspected attachment or an active owner risk acceptance for its approval (0014).
  * Supplier names and rates come only from private config; the generated SQL is private too.
  */
 import { createHash } from "node:crypto";
@@ -22,6 +25,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const OWNER_CONFIRMED_LABEL = "Owner confirmed — supplier correspondence retained externally";
+export const RISK_ACCEPTED_LABEL = "Owner accepted the risk — supplier documents not inspected";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_FOLDER = path.join(ROOT, "config/private/supplier-correspondence");
 
@@ -112,15 +116,18 @@ export function releaseSql({ product, departure, by, reason = null, at }) {
   const covering = `(SELECT a.id FROM owner_approvals a JOIN owner_approval_departures d ON d.approval_id = a.id
     WHERE a.status = 'active' AND d.product_id = ${q(product)} AND d.departure_id = ${q(departure)}
     ORDER BY a.approval_date DESC, a.created_at DESC LIMIT 1)`;
-  return `-- Release ${departure} for sale (only works under an active owner approval covering it).
+  const basis = `(EXISTS (SELECT 1 FROM owner_approval_attachments WHERE approval_id = ${covering} AND inspected_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM owner_risk_acceptances WHERE approval_id = ${covering} AND status = 'active'))`;
+  return `-- Release ${departure} for sale (only works under an active owner approval covering it that has an
+-- inspected supplier document or an active owner risk acceptance; otherwise nothing is written).
 INSERT INTO owner_approval_audit (approval_id, product_id, departure_id, action, actor, source, detail, created_at)
   SELECT ${covering}, ${q(product)}, ${q(departure)}, 'departure_released', ${q(by)}, 'seed_sql', ${q(reason)}, ${q(at)}
-  WHERE ${covering} IS NOT NULL
+  WHERE ${covering} IS NOT NULL AND ${basis}
     AND NOT EXISTS (SELECT 1 FROM departure_sale_releases WHERE product_id = ${q(product)} AND departure_id = ${q(departure)} AND status = 'released' AND approval_id = ${covering});
 
 INSERT INTO departure_sale_releases (product_id, departure_id, status, approval_id, changed_by, changed_at, reason)
   SELECT ${q(product)}, ${q(departure)}, 'released', ${covering}, ${q(by)}, ${q(at)}, ${q(reason)}
-  WHERE ${covering} IS NOT NULL
+  WHERE ${covering} IS NOT NULL AND ${basis}
   ON CONFLICT(product_id, departure_id) DO UPDATE SET status = 'released', approval_id = excluded.approval_id,
     changed_by = excluded.changed_by, changed_at = excluded.changed_at, reason = excluded.reason;
 `;
@@ -182,6 +189,43 @@ export function attachSql({ approval, files, by, inspectedBy = null, storageNote
   return out.join("\n\n") + "\n";
 }
 
+/** Owner risk acceptance for one approval (labelled; never a document check). Idempotent per id. */
+export function riskAcceptSql({ approval, owner, date, missing, statement, by, at, id = null, source = "seed_sql" }) {
+  requireValue(approval, "--approval");
+  requireValue(owner, "--owner");
+  requireValue(missing, "--missing");
+  requireValue(statement, "--statement");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date ?? ""))) throw new Error("--date must be YYYY-MM-DD");
+  const raId = id ?? `RA-${createHash("sha256").update(`${approval}:${owner}:${date}:${at}`).digest("hex").slice(0, 12)}`;
+  return `-- Owner risk acceptance ${raId} for ${approval}: ${RISK_ACCEPTED_LABEL}.
+-- It lets dates under this approval be released without an inspected supplier document. It releases nothing itself.
+INSERT INTO owner_risk_acceptances (id, approval_id, product_id, risk, label, missing_items, owner_statement, accepted_by, acceptance_date, recorded_by, source, recorded_at, status)
+  SELECT ${q(raId)}, id, product_id, 'supplier_documents', ${q(RISK_ACCEPTED_LABEL)}, ${q(missing)}, ${q(statement)}, ${q(owner)}, ${q(date)}, ${q(by)}, ${q(source)}, ${q(at)}, 'active'
+  FROM owner_approvals WHERE id = ${q(approval)} AND status = 'active'
+    AND NOT EXISTS (SELECT 1 FROM owner_risk_acceptances WHERE id = ${q(raId)});
+`;
+}
+
+/** Withdraws a risk acceptance and the releases that relied only on it, like the admin action. */
+export function riskWithdrawSql({ acceptance, reason, by, at }) {
+  requireValue(acceptance, "--acceptance");
+  requireValue(reason, "--reason");
+  const approval = `(SELECT approval_id FROM owner_risk_acceptances WHERE id = ${q(acceptance)} AND status = 'active')`;
+  const unsupported = `NOT EXISTS (SELECT 1 FROM owner_approval_attachments WHERE approval_id = ${approval} AND inspected_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM owner_risk_acceptances WHERE approval_id = ${approval} AND status = 'active' AND id <> ${q(acceptance)})`;
+  return `-- Withdraw owner risk acceptance ${acceptance}; dates released only on its basis are withdrawn from sale.
+INSERT INTO owner_approval_audit (approval_id, product_id, departure_id, action, actor, source, detail, created_at)
+  SELECT approval_id, product_id, departure_id, 'departure_withdrawn', ${q(by)}, 'seed_sql', 'owner risk acceptance withdrawn', ${q(at)}
+  FROM departure_sale_releases WHERE approval_id = ${approval} AND status = 'released' AND ${unsupported};
+
+UPDATE departure_sale_releases SET status = 'withdrawn', changed_by = ${q(by)}, changed_at = ${q(at)}, reason = ${q(`risk acceptance withdrawn: ${reason}`)}
+  WHERE approval_id = ${approval} AND status = 'released' AND ${unsupported};
+
+UPDATE owner_risk_acceptances SET status = 'withdrawn', withdrawn_by = ${q(by)}, withdrawn_at = ${q(at)}, withdraw_reason = ${q(reason)}
+  WHERE id = ${q(acceptance)} AND status = 'active';
+`;
+}
+
 function parseArgs(argv) {
   const flags = {};
   const positional = [];
@@ -209,7 +253,7 @@ function main() {
   const at = flags.at ?? new Date().toISOString();
   const by = flags.by;
   if (!command || command === "help") {
-    console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 20).join("\n"));
+    console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 25).join("\n"));
     return;
   }
   if (!by) throw new Error("--by=<name of the person recording this> is required");
@@ -235,7 +279,19 @@ function main() {
       ownerStatement: "TEST approval for a TEST departure on staging only.",
       departures: [departure],
     };
-    writeOut(seedSql(config, { test: true }, { by, at }), flags, `test-approval-${departure}`);
+    let sql = seedSql(config, { test: true }, { by, at });
+    if (flags["with-test-risk-acceptance"]) {
+      sql += `\n${riskAcceptSql({
+        approval: config.approvalId,
+        owner: "TEST (staging gating demo)",
+        date: at.slice(0, 10),
+        missing: "TEST: no supplier documents (staging demonstration only)",
+        statement: "TEST risk acceptance for a TEST departure on staging only.",
+        by,
+        at,
+      })}`;
+    }
+    writeOut(sql, flags, `test-approval-${departure}`);
     return;
   }
   if (command === "release" || command === "withdraw") {
@@ -260,6 +316,18 @@ function main() {
     if (!files.length) throw new Error("no files to attach");
     const storageNote = flags.note ?? "Kept externally by the owner (private folder / mailbox)";
     writeOut(attachSql({ approval, files: files.map(fileFingerprint), by, inspectedBy: flags["inspected-by"] ?? null, storageNote, at }), flags, `attach-${approval}`);
+    return;
+  }
+  if (command === "risk-accept") {
+    writeOut(
+      riskAcceptSql({ approval: flags.approval, owner: flags.owner, date: flags.date, missing: flags.missing, statement: flags.statement, by, at }),
+      flags,
+      `risk-accept-${flags.approval}`,
+    );
+    return;
+  }
+  if (command === "risk-withdraw") {
+    writeOut(riskWithdrawSql({ acceptance: flags.acceptance, reason: flags.reason, by, at }), flags, `risk-withdraw-${flags.acceptance}`);
     return;
   }
   throw new Error(`unknown command ${command}`);

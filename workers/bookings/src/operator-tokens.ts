@@ -102,7 +102,7 @@ export async function recordOperatorAudit(
   env: TokenEnv,
   args: {
     bookingReference: string;
-    actionType: "confirm" | "decline" | "view_passengers";
+    actionType: "confirm" | "decline" | "view_passengers" | "email_test";
     result: string;
     source: "header" | "token" | "access";
     tokenId?: string | null;

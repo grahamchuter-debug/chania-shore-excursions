@@ -12,6 +12,9 @@ import { VEHICLE_SEATS, departureCapacity, type DepartureConfig } from "./depart
 
 export const OWNER_CONFIRMED_LABEL = "Owner confirmed — supplier correspondence retained externally" as const;
 
+/** Exact wording for an owner risk acceptance (migration 0014 CHECK). Never a document check. */
+export const RISK_ACCEPTED_LABEL = "Owner accepted the risk — supplier documents not inspected" as const;
+
 export type ApprovedVehicleType = "minivan6" | "sprinter10" | "sprinter19";
 
 export const APPROVED_VEHICLE_TYPES: readonly ApprovedVehicleType[] = ["minivan6", "sprinter10", "sprinter19"];

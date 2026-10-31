@@ -37,7 +37,7 @@ type EmailEnv = {
   DB: D1Database;
 };
 
-const WOW_A_TOUR_INBOX = "info@wowatour.com";
+export const WOW_A_TOUR_INBOX = "info@wowatour.com";
 
 export type RoutedRecipient = { to: string; redirectedFrom: string | null };
 
