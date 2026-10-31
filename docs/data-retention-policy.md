@@ -2,7 +2,8 @@
 
 > **Status: RECOMMENDATION, not yet adopted.** Periods below are proposals for the owner to confirm with the
 > company's accountant (and, for the EU questions, a data-protection adviser). Nothing here runs automatically
-> against business records. Last reviewed: 2026-10-30.
+> against business records. This is not legal or tax advice; section 9 lists the decisions that need one.
+> Last reviewed: 2026-10-31.
 
 ## 1. Purpose and scope
 
@@ -43,6 +44,9 @@ collect only what the excursion needs; keep it identifiable only while a purpose
 | Operations alerts | `ops_alerts` | Open: until resolved. Resolved: 12 months | Legitimate interests (incident follow-up) | Deleted |
 | Stripe webhook event IDs | `processed_events` | 12 months | Legitimate interests (idempotency, reconciliation) | Deleted (no personal data) |
 | Seat holds, allocations, resource claims, ops sync state | `seat_holds`, `departure_allocations`, `resource_*`, `ops_sync_state` | 12 months after tour date | Legitimate interests (capacity, supplier planning) | Deleted (no personal data; `last_error` text cleared earlier if it ever contains any) |
+| Owner commercial approvals, per-date sale releases and their audit log (owner/staff identity, approval date, approved capacity, revocations) | `owner_approvals`, `owner_approval_departures`, `departure_sale_releases`, `owner_approval_audit` | 6 years after the end of the financial year of the last departure the approval covers | Legal obligation (records supporting the accounts); legitimate interests (evidence of what was approved and sold, and by whom) | Deleted with the bookings of that season; the database refuses updates and deletes, so the owner removes the triggers in a reviewed migration at that point |
+| Supplier terms (private rates, terms version; commercial, not personal) | `supplier_terms` | Same as the approvals that reference them | Legal obligation (cost records, including any margin-scheme calculation) | As above |
+| Attachment fingerprints (file name, SHA-256, size, who inspected) | `owner_approval_attachments`; the files themselves stay outside the system (owner's mailbox or private folder) | Same as the approval; the owner keeps the original correspondence for the same period | Legitimate interests (evidence) | Deleted with the approval; originals deleted by the owner |
 | Checkout abuse-protection data (HMAC-hashed IP and email, never raw) | `checkout_attempts`, `checkout_clients` | 48 hours, deleted automatically by the 5-minute cron (`purgeAbuseData`) | Legitimate interests (fraud and abuse prevention) | Automatic delete; technical data, not a business record |
 | Workers Rate Limiting counters (keyed hashes) | Cloudflare rate-limit binding | Seconds (10/60-second windows), Cloudflare-controlled | Legitimate interests (abuse prevention) | Expire automatically |
 | Enquiries (name, email, phone, message, ship) | shared enquiries Worker D1 | 730 days (2 years) from submission; spam 30 days; rate-limit events 90 days. **Already automated** (nightly purge) | Legitimate interests / steps before a contract | Personal fields set to NULL; reference, site, travel date and guest count kept |
@@ -202,6 +206,25 @@ owner is responsible for the policy and for approving each purge.
 7. **Mailbox and enquiry periods.** The enquiry service keeps enquiries for 730 days. A shorter period (12
    months) is defensible if repeat-season enquiries do not need the history.
 
+## 9. Unresolved legal and tax decisions (before taking real payments)
+
+These are open questions for the owner's accountant and a Greek tourism/tax adviser. They are recorded so they
+are not forgotten; nothing here is a conclusion, and the system cannot resolve them. The answers may change the
+retention periods above (for example 10 years instead of 6 if Greek records are required).
+
+| # | Decision | Why it matters here | What the official sources say (summary) |
+| --- | --- | --- | --- |
+| 1 | **Seller, merchant and data controller entity** | The Stripe account shows "Wow A Tour Limited"; this site does not yet publish company details. The seller named at checkout, on the receipt, in the terms and in the privacy notice must be the same legal person, and that person is the controller | Consumer information duties (CCRs 2013 Sch. 2; Directive 2011/83/EU art. 6) require the trader's identity and geographic address before the contract |
+| 2 | **VAT: TOMS or standard rules** | The company buys transport and a guide from a Greek supplier and resells the excursion in its own name, which is the TOMS pattern. Under UK TOMS (Notice 709/5) trips, excursions, passenger transport and tour guides are always margin-scheme supplies; since 1 January 2021 the margin on travel enjoyed outside the UK (including the EU) is zero-rated in the UK. Admission tickets bought in and resold are also in the bundle | HMRC Notice 709/5 §§2.9, 2.15, 4.6, 4.8; GOV.UK "Accounting for VAT on services between the UK and EU member states from 1 January 2021" §2.4 |
+| 3 | **Place of supply and Greek VAT exposure** | The EU margin scheme (VAT Directive arts. 306–310; Greek VAT Code art. 43) taxes the margin where the operator is established, so it does not cover an operator established outside the EU. The European Commission's own evaluation notes that a third-country operator's margin is then not taxed under the scheme, and some member states require non-EU operators to register and charge local VAT under the normal place-of-supply rules (passenger transport where it takes place, art. 48; cultural/educational/entertainment services and ancillary services where physically carried out, art. 54). Whether Greece expects a Greek VAT registration for these sales is the key question | VAT Directive 2006/112/EC arts. 48, 54, 306–310; Commission evaluation SWD(2021) 32 §3.2.6; ICAEW note on TOMS from 2021 |
+| 4 | **Greek tourism licensing (Ministry of Tourism / former GNTO, M.H.T.E. registry)** | Greek law reserves organising excursions to duly operating travel agencies. A company with its seat outside the EU may operate a travel agency in Greece only with a special agent appointed in Greece and reciprocity; otherwise it may provide tourism services only by contracting with a travel agency duly operating in Greece. Whether the supplier is that licensed agency, what the contract must say and which M.H.T.E. number to display are operator obligations | Ministry of Tourism procedure "Announcement of the operation of tourist offices" (Law 4276/2014 art. 1, Law 4442/2016 art. 14, JMD 18914/2021); Law 393/1976 art. 3(2) |
+| 5 | **Licensed guide at Ancient Aptera** | Guiding at archaeological sites is reserved to licensed guides. Law 710/1977 has been replaced by Law 5121/2024 (tour guide provisions; Ministry of Tourism Tour Guide Register). Tourism businesses that use or advertise an unlicensed guide face fines. The supplier's guide licence (register entry) for each date is an operator obligation, not something the booking system can check | Law 5121/2024 (Government Gazette A, July 2024); Ministry of Tourism "Αναγγελία άσκησης επαγγέλματος ξεναγού"; Law 710/1977 (repealed) |
+| 6 | **Insurance** | Public liability (and, if needed, the Greek travel-agency guarantee) for the company and the supplier, with the excursion and the guide covered. Not documented in this repository | Ask the insurer; JMD 18914/2021 sets the travel-agency guarantee in Greece |
+| 7 | **Package Travel Directive** | A single dated excursion sold on its own is normally neither a package nor a linked travel arrangement. If it is ever sold with a cruise, flight or hotel by the same seller (or through linked booking), package rules apply (insolvency protection, information, liability) | Directive (EU) 2015/2302 recital 15 and art. 3; UK Package Travel and Linked Travel Arrangements Regulations 2018 |
+| 8 | **myDATA (Greek e-books) and Greek invoicing** | AADE's myDATA reporting applies to entities keeping Greek books. A foreign company with only a Greek VAT number is generally outside the first phase, but obligations depend on the registration type; if a Greek registration is needed (decision 3), confirm receipt/invoice and myDATA duties for each sale | AADE decision A.1138/2020 art. 2; AADE myDATA guidance; AADE registry procedures guide |
+| 9 | **Consumer withdrawal right** | The checkout states the customer cancellation policy. A dated leisure service is exempt from the 14-day withdrawal right (UK CCRs 2013 reg. 28(1)(h); EU Directive 2011/83/EU art. 16(l)), so cancellation is governed by the published terms. The customer must be told before paying that no withdrawal right applies; confirm the wording | CCRs 2013 reg. 28(1)(h); Directive 2011/83/EU art. 16(l); CJEU C-96/21 (CTS Eventim) |
+| 10 | **Supplier documentation** | Written cancellation terms (what the company owes the supplier when it cancels at 72 hours), rate confirmation, the release deadline for unsold seats, insurance and licence copies. The owner has confirmed the 2027 dates, capacity and rates; the correspondence is retained outside this system | Business/contract risk, not a statute |
+
 ## Sources
 
 - Companies Act 2006 s.388: https://www.legislation.gov.uk/ukpga/2006/46/section/388
@@ -219,4 +242,14 @@ owner is responsible for the policy and for approving each purge.
 - Stripe, how disputes work: https://docs.stripe.com/disputes/how-disputes-work ; UK chargeback limits: https://stripe.com/resources/more/chargeback-time-limits-in-the-uk
 - Cloudflare Workers Logs: https://developers.cloudflare.com/workers/observability/logs/workers-logs/ ; Observability pricing: https://developers.cloudflare.com/observability/pricing/
 - Cloudflare D1 Time Travel: https://developers.cloudflare.com/d1/reference/time-travel/
+- GOV.UK, VAT on services between the UK and EU from 1 January 2021 (§2.4 TOMS): https://www.gov.uk/government/publications/accounting-for-vat-on-goods-moving-between-great-britain-and-northern-ireland-from-1-january-2021/accounting-for-vat-on-services-between-the-uk-and-eu-member-states-from-1-january-2021
+- HMRC VAT Notice 741A, place of supply of services: https://www.gov.uk/guidance/vat-place-of-supply-of-services-notice-741a
+- VAT Directive 2006/112/EC (arts. 48, 54, 306–310): https://eur-lex.europa.eu/eli/dir/2006/112/oj
+- European Commission, evaluation of the special scheme for travel agents, SWD(2021) 32: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A52021SC0032
+- ICAEW, TOMS in 2021: https://www.icaew.com/technical/media-and-leisure/travel-tourism-and-hospitality/community-insights-and-announcements/the-tour-operators-margin-scheme-for-vat-in-2021
+- Greek Ministry of Tourism, operation of tourist offices (incl. third-country operators): https://en.mitos.gov.gr/index.php/%CE%94%CE%94:Announcement_of_the_Operation_of_Tourist_Offices ; https://eugo.gov.gr/en/services/337579
+- Greek Ministry of Tourism, tour guide register: https://mintour.gov.gr/nomothesia/anaggelia-epaggelmatos-xenagoy/ ; Law 5121/2024: http://elib.aade.gr/elib/view?d=%2Fgr%2Fact%2F2024%2F5121%2F
+- AADE myDATA scope for non-established VAT registrations (A.1138/2020 art. 2): https://www.e-forologia.gr/cms/viewContents.aspx?id=222529 ; AADE registry procedures: https://www.aade.gr/sites/default/files/2024-10/Registry_%20Procedures_%20Guide_%2004_10_2024.pdf
+- Consumer Contracts Regulations 2013 reg. 28: https://www.legislation.gov.uk/uksi/2013/3134/regulation/28 ; Directive 2011/83/EU: https://eur-lex.europa.eu/eli/dir/2011/83/oj ; CJEU C-96/21: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A62021CJ0096
+- UK Package Travel Regulations 2018: https://www.legislation.gov.uk/uksi/2018/634/contents
 - Cloudflare Web Analytics: https://developers.cloudflare.com/web-analytics/about/

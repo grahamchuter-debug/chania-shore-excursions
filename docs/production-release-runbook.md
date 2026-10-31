@@ -1,33 +1,130 @@
 # Ancient Aptera booking: production preparation and release runbook
 
-Prepared 2026-10-30, updated about 23:15 UTC the same day after the final technical blockers. **Release
-is not authorised.** Nothing in this document has been run against production; every production step
-below is for the owner to run on an approved release day. This repository is public: secrets appear
-here by name only, and supplier names, costs and evidence never appear (evidence lives in the
-gitignored private folder of the ops repository; only SHA-256 hashes reach this repository).
+Prepared 2026-10-30, updated 2026-10-31 (owner commercial approval replaces the evidence-hash gate).
+**Release is not authorised.** Nothing in this document has been run against production; every production
+step below is for the owner to run on an approved release day. This repository is public: secrets appear
+here by name only, and supplier names, rates, net costs, margins and correspondence never appear. They live
+in gitignored `config/private/` (this repository), `config/direct-sources/private/` (ops) or the D1 database.
 
 ## 1. Current state
 
 | Area | State |
 |---|---|
-| Owner-approved (2026-10-30) | €169 per occupied seat incl. standard Ancient Aptera admission; minimum 4 paying, maximum 10 incl. children and infants; 4–6 seats on the 6-seat minivan, 7–10 on the 10-seat Sprinter; 7-day profitability alert; 72-hour run/cancel decision (internally subject to final supplier agreement); full refund if we cancel for too few participants; direct bookings only (Viator and GetYourGuide hard-disabled in `workers/bookings/src/channels.ts`) |
-| Still gated | Written guide coverage for all 16 dates with an evidence hash (`APTERA_GUIDE_COVERAGE` → `APTERA_GUIDE_RELEASE_GATE`), the vehicle confirmation copy with its hash (`APTERA_VEHICLE_CONFIRMATION`), 48-hour customer cancellation terms (`APTERA_CANCELLATION_TERMS`), per-date sale approval (`sellable.approved`), live payments (`LIVE_PAYMENTS_CODE_ENABLED = false`) |
+| Owner-approved (2026-10-30/31) | €169 per occupied seat incl. standard Ancient Aptera admission; minimum 4 paying, maximum 10 incl. children and infants; flexible vehicle up to ten passengers (6-seat minivan or 10-seat Sprinter); reserved licensed guide; 7-day profitability alert; 72-hour run/cancel decision; full refund if we cancel for too few participants; direct bookings only (Viator and GetYourGuide hard-disabled in `workers/bookings/src/channels.ts`) |
+| Commercial approval | Owner approval `OA-APTERA-2027-V1` (owner Graham Chuter, 2026-10-31) for the 16 supplied 2027 dates, recorded with the label **"Owner confirmed — supplier correspondence retained externally"**. Seeded on **staging** only; prepared for production (section 1.3). It is not independently verified: no supplier document has been inspected by the system |
+| Still gated | Per-date **sale release** by the owner (none released, staging or production); live payments (`LIVE_PAYMENTS_CODE_ENABLED = false` + `LIVE_PAYMENTS_UNLOCK`); production resources (D1, Worker, Access, Stripe key and webhook); release authorisation (booking-live approval file) |
 | Production site | Pages production deployment unchanged (`cd7e88ee`, commit `ef52840`). The next `off` build differs from it only by the approved Aptera FAQ answer (visible FAQ and FAQPage JSON-LD) and the five corrected 2027 schedule rows (`docs/schedule-corrections.md`), plus new chunk hashes. The `booking-live` build adds only the Aptera booking panel and the two `/book/ancient-aptera-chania-old-town/` routes (section 10) |
 
-Sale order for each real date: guide written coverage with evidence hash → release gate (all 16
-covered) → per-date sale approval → price approval (done). Until all of these pass, checkout returns 409.
+### 1.1 How a date becomes bookable
 
-Evidence gate (`shared/destinations/chania-departures.ts`): a coverage entry counts only when
-`confirmed` is true, `writtenReference` is non-empty and `evidenceSha256` is a 64-character lowercase
-hex hash. The entries are produced by the ops evidence register, never typed by hand:
+Sale order for each real date, all enforced on the server (checkout, the seat-hold insert and the
+vehicle/guide pool), never in the browser:
+
+1. **Owner commercial approval** (D1 `owner_approvals` + `owner_approval_departures`): owner, approval date,
+   supplier, commercial terms version (private rates in `supplier_terms`), approved capacity (seats per
+   departure, maximum vehicles, vehicle types, licensed guides) and the covered departures. Without an active
+   approval covering the date: `409 NOT_OWNER_APPROVED`.
+2. **Per-date sale release** (D1 `departure_sale_releases`), a separate, explicit owner step per date. Approved
+   but not released: `409 NOT_RELEASED_FOR_SALE`. A release row for a date that no active approval covers is
+   refused by the database (trigger), so "released but not approved" cannot exist.
+3. Bookings enabled (`BOOKINGS_ENABLED=true`, else `503 BOOKINGS_DISABLED`) and a payments mode that creates
+   sessions (`PAYMENTS_MODE=off` → no Stripe session; live is refused until the live gate is unlocked).
+4. Capacity: online seats = min(coded capacity, approved seats per departure, seats of the largest approved
+   online vehicle type). The 19-seat vehicle is never sold online. The hold insert re-checks the release in the
+   same statement, so a withdrawal or revocation wins over a checkout already in flight.
+
+Revoking an approval withdraws every date released under it. Paid bookings are never refunded automatically:
+a payment completing after a revocation keeps its seats and is flagged `action_required` for the owner.
+Supplier booking confirmations and fulfilment status (vehicle/guide assignment) are recorded per booking in
+`/admin`, separately from the commercial approval.
+
+Records are append-only: the audit log (`owner_approval_audit`) cannot be updated or deleted; approvals can
+only change once, from active to revoked (who, when, why); terms are versioned, never edited; covered
+departures are fixed; releases are withdrawn, not deleted. Optional attachments store only a SHA-256
+fingerprint, size and file name; the file stays with the owner. An attachment can be marked "inspected"
+once, which is the only state that may be described as checked against a document.
+
+### 1.2 Staging (2026-10-31)
+
+- D1 `chania-bookings-staging`: migration `0013_owner_approvals` applied after Time Travel bookmark
+  `000000cf-00000000-00005115-ff1f197122db563012e00585466428db`.
+- `OA-APTERA-2027-V1` seeded (Graham Chuter, 2026-10-31, labelled) covering the 16 real dates; **no date
+  released**. All 16 return `409 NOT_RELEASED_FOR_SALE`.
+- Gating demonstrated on the TEST departure `TEST-APT-2027-06-24-OWNER` with a throwaway TEST approval
+  (6 seats, minivan only): unapproved 409; approved-not-released 409; released → 6 seats sell, 7 refused;
+  withdrawn 409; revoked 409; un-revoke, deletes and a release under a revoked approval refused by D1.
+- Staging has no Access application, so `/admin/approvals` answers 503 there by design; the admin pages are
+  covered by Worker tests with a signed Access token, and staging records were written with the SQL generator.
+
+### 1.3 Production: record the approval (owner, on release day, after D1 exists)
+
+Rates are read from the gitignored `config/private/aptera-economics.json`; the approval details from
+`config/private/owner-approval-aptera-2027.json`. The generated SQL is written to `config/private/sql/`
+(mode 0600) and contains private rates: review it, never commit or paste it anywhere.
 
 ```bash
-cd ~/Desktop/wowatour-ops-aptera
-npm run evidence -- add ~/Downloads/<email>.eml --kind=vehicle,guide
-npm run evidence -- confirm --item=guide --dates=<dates|all> --sha=<hash prefix> --quote="<exact line>" --by="<owner>"
-npm run evidence -- matrix          # owner reviews the per-date matrix
-npm run evidence -- emit-coverage   # paste the printed entries into chania-departures.ts (hashes only)
+cd ~/Desktop/"Desktop folder"/chania-shore-excursions
+npm run approval -- seed --config=config/private/owner-approval-aptera-2027.json --by="Graham Chuter"
+cd workers/bookings
+npx wrangler d1 time-travel info chania-bookings -c wrangler.production.jsonc        # record the bookmark
+npx wrangler d1 execute chania-bookings --remote -c wrangler.production.jsonc \
+  --file ../../config/private/sql/seed-OA-APTERA-2027-V1-<timestamp>.sql
+npx wrangler d1 execute chania-bookings --remote -c wrangler.production.jsonc --command \
+  "SELECT id, owner_name, approval_date, label, status, seats_per_departure, max_vehicles FROM owner_approvals; SELECT COUNT(*) FROM departure_sale_releases"
+# expect one active approval and 0 releases
 ```
+
+The SQL is idempotent (re-running changes nothing) and writes audit rows with source `seed_sql`. The same
+can be done by hand in `/admin/approvals` (Access): "Record commercial terms", then "Record owner approval".
+
+Release each date only when it should take real payments, ideally in `/admin/approvals` (records the Access
+identity; requires ticking "Open this date for LIVE customer payments"). CLI alternative, one date at a time:
+
+```bash
+npm run approval -- release --product=ancient-aptera-chania-old-town --departure=APT-2027-05-06 --by="Graham Chuter"
+npm run approval -- withdraw --product=ancient-aptera-chania-old-town --departure=APT-2027-05-06 --by="Graham Chuter" --reason="..."
+npm run approval -- revoke --approval=OA-APTERA-2027-V1 --reason="..." --by="Graham Chuter"
+# then: npx wrangler d1 execute chania-bookings --remote -c wrangler.production.jsonc --file <printed path>
+```
+
+Optional, voluntary evidence: drag supplier emails or PDFs into
+`config/private/supplier-correspondence/` in Finder, then
+`npm run approval -- attach-folder --approval=OA-APTERA-2027-V1 --by="Graham Chuter"` (default folder
+`config/private/supplier-correspondence`; `--inspected-by="Graham Chuter"` on `attach` only if you have read it),
+or upload a copy on the approval card in `/admin/approvals` (only its fingerprint is stored). Mark it
+"I have read this copy" only after reading it.
+
+### 1.4 Porting the approval system to another tour or supplier
+
+The tables are generic (product id, supplier id, departure id); nothing is Aptera-specific.
+
+1. In the destination's departures file, set `launchControl: "owner_approval"` on each departure that must be
+   gated (see `APTERA_DEPARTURES_2027` in `shared/destinations/chania-departures.ts`). Its static
+   `sellable` / guide flags are then ignored; only the D1 approval and release count.
+2. Make sure the vehicle pool for those departures lists the vehicle types the supplier can provide
+   (`shared/destinations/chania-resources.ts`); an approval can only narrow the pool, never widen it.
+3. Copy `config/private/owner-approval-aptera-2027.json` to a new private file (new `approvalId`, product,
+   supplier, terms version, capacity, departure ids) and a private economics file with the rates.
+4. Apply migration `0013_owner_approvals` (already part of the migration set), seed with
+   `npm run approval -- seed --config=...`, release per date.
+5. Add a test like `workers/bookings/test/owner-approval.test.ts` for the new departures (unapproved,
+   approved-not-released, released, over capacity, revoked).
+
+### 1.5 Remaining gates, classified
+
+| Gate | Class | Why |
+|---|---|---|
+| Per-date owner release | Genuine (commercial/operational) | The only step that opens a date to customers; keeps approval and sale separate |
+| Owner approval present and active | Genuine (commercial) | Without it, capacity and the supplier commitment are undefined |
+| Approved capacity in pool + hold insert | Genuine (technical) | Prevents overselling vehicles or seats |
+| Live payments gate (`LIVE_PAYMENTS_CODE_ENABLED`, unlock secret, restricted live key, webhook secret) | Genuine (payment) | Real money; must be deliberate |
+| Booking-live approval file for the site build | Genuine (release control) | Prevents an accidental public booking build |
+| Access + operator controls on `/admin` | Genuine (security) | Releases, refunds and personal data |
+| Turnstile, rate limits, D1 caps, 36-minute holds | Genuine (abuse/technical) | Bot holds and card testing |
+| Greek tourism licensing, licensed guide, insurance, VAT/place of supply, seller entity (data-retention policy section 9) | Genuine (legal/tax), outside the system | Operator obligations; the system cannot check them |
+| Supplier cancellation terms, rate confirmation, release deadline in writing | Business risk | Owner has confirmed the terms; written copies reduce dispute risk but are not required by the system |
+| Inspected supplier attachment | Documentation preference | Optional; the approval label says the correspondence is retained externally |
+| Old evidence-hash register (`npm run evidence`, `APTERA_GUIDE_COVERAGE`) | Removed | Replaced by the owner approval record |
 
 ## 2. Production Worker (prepared, not deployed)
 
@@ -86,15 +183,17 @@ npx wrangler secret put STRIPE_SECRET_KEY -c wrangler.production.jsonc
 cd workers/bookings
 npx wrangler d1 create chania-bookings                      # NOT RUN; copy the id into wrangler.production.jsonc
 npx wrangler d1 migrations list chania-bookings --remote -c wrangler.production.jsonc
-npx wrangler d1 migrations apply chania-bookings --remote -c wrangler.production.jsonc   # 0001–0012
+npx wrangler d1 migrations apply chania-bookings --remote -c wrangler.production.jsonc   # 0001–0013
 ```
 
 Migrations: 0001_init, 0002_email_outbox, 0003_operator_actions, 0004_encrypted_passengers,
 0005_operator_audit_actor, 0006_ops_sync_state, 0007_departure_inventory, 0008_ops_alerts,
 0009_departure_allocations, 0010_resource_claims, 0011_pool_max_vehicles, 0012_checkout_abuse_guard
-(new tables `checkout_attempts`, `checkout_clients`: hashed IP/email counters, purged after 48 hours).
+(new tables `checkout_attempts`, `checkout_clients`: hashed IP/email counters, purged after 48 hours),
+0013_owner_approvals (owner approvals, covered departures, sale releases, supplier terms, attachment
+fingerprints and the append-only audit log, with immutability triggers; section 1.1).
 
-Verification (expect 12 applied migrations and empty tables):
+Verification (expect 13 applied migrations and empty tables):
 
 ```bash
 npx wrangler d1 execute chania-bookings --remote -c wrangler.production.jsonc --command \
@@ -159,29 +258,96 @@ Findings:
 - The support phone, URL and email in Public details are sent alongside the descriptor and some
   issuers display them; they are account-wide too.
 
-Recommendation (owner decision, account-wide, affects every site on the account):
-1. Static descriptor `WOWATOUR EXCURSIONS` (19) — edit this first.
-2. Then the prefix `WOWATOUR` (8) — after step 1, because step 1 resets the prefix.
-3. Check Public details (support URL/phone/email) are brand-neutral, not Villefranche-specific.
-4. Smoke-test charge shows `calculated_statement_descriptor` = `WOWATOUR* CHANIA` (16); only then set
+Recommendation (owner decision, account-wide, affects every site on the account). No setting has been
+changed; the Stripe MCP connection was not authenticated and was not used.
+
+Owner steps, in this order (live Dashboard; the built-in test mode shares these settings with live):
+1. Before changing anything, open one recent live card payment from a site without a suffix and note its
+   "Statement descriptor" (`calculated_statement_descriptor`) and the current Settings → Business →
+   Public details values. That is the rollback record.
+2. Settings → Business → Public details → **Statement descriptor**: `WOWATOUR EXCURSIONS` (19 characters).
+3. Then **Shortened descriptor** (prefix): `WOWATOUR` (8). Order matters: step 2 resets the prefix.
+4. Public details: support URL, phone and email brand-neutral (for example the group site and
+   `info@wowatour.com`), because issuers may show them next to the descriptor.
+5. Smoke test on the release day (section 12): the charge shows `WOWATOUR* CHANIA` (16). Only then set
    `STRIPE_STATEMENT_DESCRIPTOR_SUFFIX=CHANIA` and `STATEMENT_DESCRIPTOR_DISPLAY=WOWATOUR* CHANIA` in
    `wrangler.production.jsonc`. Until the prefix exists, keep the production suffix unset (otherwise the
    statement reads `VILLEFRANCHE W* CHANIA`).
+6. Rollback: re-enter the values from step 1 (statement descriptor first, then the prefix). Changes apply to
+   new charges only; charges already made keep their descriptor.
+
+Card rules that constrain the choice: complete descriptor 5–22 characters with at least one letter (prefix and
+suffix each need one); prefix 2–10; Latin characters only, none of `< > \ ' " *`; for cards only the suffix
+can be set per payment; networks receive only the first 22 characters including `* `; some issuers display it
+differently or append the public details. With prefix `WOWATOUR`, each suffix can be up to 12 characters.
+
+Effect on the other sites (read-only scan of the Desktop repositories on 2026-10-31; code presence only, not
+whether each site is live or uses this exact account):
+
+| Site (repository) | Sets a suffix today | After steps 2–3 (no code change) | Optional suffix later (≤ 12) |
+|---|---|---|---|
+| Chania | Yes (`STRIPE_STATEMENT_DESCRIPTOR_SUFFIX`, unset in production) | `WOWATOUR EXCURSIONS` until the suffix is set, then `WOWATOUR* CHANIA` | `CHANIA` |
+| Villefranche (`villefranche-next*`) | No | `WOWATOUR EXCURSIONS` instead of today's Villefranche text: recognition risk for its customers | `VILLEFRANCHE` (12) |
+| Cádiz | No | `WOWATOUR EXCURSIONS` | `CADIZ` |
+| La Coruña (`Lacoruna-*`, worktrees) | No | same | `LA CORUNA` |
+| Corfu, Portofino, Santa Cruz, Savona, Sorrento, Split, Tallinn, Tangier, Tarragona, Thessaloniki, Toulon, Valencia, Venice, Vigo, Volos, Zadar, Zakynthos | No | same | the port name (all ≤ 12, e.g. `THESSALONIKI`, `ZAKYNTHOS`) |
+| World-2.0 starter template | No | same for any site built from it | per site |
+
+Stripe's docs are ambiguous on whether a card charge without a suffix shows the full static descriptor or only
+the prefix once a prefix exists; read the first post-change charge of a sibling site to confirm. Mention the
+descriptor in each site's booking emails or FAQ if customers may not recognise "WOWATOUR".
 
 ## 5. Email
 
 Chosen: **Cloudflare Email Sending on `chaniashoreexcursions.com`** (`bookings@`), built and tested on
-staging. The domain is enabled for Email Sending (DKIM selector `cf-bounce`, return path
-`cf-bounce.chaniashoreexcursions.com`), apex DMARC is `p=reject` with SPF and DKIM aligned, and the
-`send_email` binding needs no API key. `EMAIL_DELIVERY=cloudflare` in `src/email.ts`; templates in
-`shared/world-booking/communications.ts` (acknowledgement, confirmation, decline/refund, ops alert).
-Ops alerts carry booking references, not customer contact details. Destination for ops mail is
-`OPS_NOTIFY_EMAIL` (config).
+staging. The domain is enabled for Email Sending (`wrangler email sending list`: enabled), DKIM selector
+`cf2024-1._domainkey`, return path `cf-bounce.chaniashoreexcursions.com` (SPF `include:_spf.mx.cloudflare.net`),
+apex DMARC `p=reject`; the `send_email` binding needs no API key. `EMAIL_DELIVERY=cloudflare` in
+`src/email.ts`; templates in `shared/world-booking/communications.ts` (acknowledgement, confirmation,
+decline/refund, ops alert). Ops alerts carry booking references, not customer contact details. Destination for
+ops mail is `OPS_NOTIFY_EMAIL` (config).
 
-Staging result (2026-10-30): every send to `info@wowatour.com` was **accepted by Cloudflare** (binding
-returned a message id). **Receipt is not yet confirmed**: the owner must find "[Chania bookings STAGING]
-Email delivery test EMAILTEST-16597c57" in `info@wowatour.com` and check "Show original" for SPF, DKIM
-and DMARC = PASS. Staging may send only to `info@wowatour.com` (`allowed_destination_addresses`).
+Staging configuration (read-only check 2026-10-31): binding `EMAIL` limited to destination
+`info@wowatour.com` and sender `bookings@chaniashoreexcursions.com`; `EMAIL_SENDING_ENABLED=true`;
+`EMAIL_RECIPIENT_ALLOWLIST`, `EMAIL_TEST_REDIRECT`, `OPS_ALERT_EMAIL`, `OPS_NOTIFY_EMAIL` all
+`info@wowatour.com`; sender name "Chania Shore Excursions (STAGING)".
+
+**Status: accepted by Cloudflare, receipt NOT confirmed.** The test "[Chania bookings STAGING] Email delivery
+test EMAILTEST-16597c57" was accepted on 2026-10-30 at 22:43:54 UTC with Message-ID
+`<l7eAJlOoUYUphb7QqExtLqEmQg9iul4C0Bu6@chaniashoreexcursions.com>`. No email has been sent since.
+
+### 5.1 Owner check in `info@wowatour.com` (Google Workspace: MX `aspmx.l.google.com`)
+
+1. Gmail search box: `in:anywhere EMAILTEST-16597c57` (covers Spam, Trash and every tab). Also look at the
+   Promotions and Updates tabs if tabs are on.
+2. Found: open it → ⋮ → **Show original**. Expect `SPF: PASS` (domain `cf-bounce.chaniashoreexcursions.com`),
+   `DKIM: PASS` (`chaniashoreexcursions.com`) and `DMARC: PASS`; "mailed-by" `cf-bounce.chaniashoreexcursions.com`,
+   "signed-by" `chaniashoreexcursions.com`. If it was in Spam, mark it "Not spam" and add a filter
+   `from:bookings@chaniashoreexcursions.com` → "Never send it to Spam".
+3. Not found: Google Admin console (admin.google.com) → Reporting → **Email Log Search**: recipient
+   `info@wowatour.com`, sender `bookings@chaniashoreexcursions.com`, 30–31 Oct 2026 (or search the Message-ID
+   above). It shows delivered, spam, quarantined, rejected or not received.
+4. Quarantined: Admin console → Apps → Google Workspace → Gmail → **Manage quarantines** (or the Email
+   Quarantine dashboard) → release it, then adjust the rule or add an approved sender.
+5. Not received by Google at all: Cloudflare dashboard → Compute & AI → **Email Service** → domain
+   `chaniashoreexcursions.com` → Analytics/activity (delivered, bounced, suppressed), and the suppression list
+   (a bounced recipient is suppressed and later sends fail with `E_RECIPIENT_SUPPRESSED`).
+6. Tell the developer the outcome (inbox / spam / quarantine / not received, and the three PASS lines).
+   Customer emails in production use the same sender, so a spam or quarantine result must be fixed before
+   launch.
+
+### 5.2 Replacement test (prepared, NOT sent; run only after the owner approves)
+
+Sends exactly one internal message to `info@wowatour.com` through the staging Worker (Stripe TEST mode only;
+refused without the staging operator token):
+
+```bash
+curl -s -X POST https://chania-bookings-staging.dark-violet-8d91.workers.dev/api/bookings/operator/test-email \
+  -H "X-Chania-Operator-Token: <staging operator test token>" -H "content-type: application/json" -d '{}'
+```
+
+Expected reply: `{"ok":true,"reference":"EMAILTEST-xxxxxxxx","provider":"cloudflare","outbox":{"status":"sent",...}}`;
+then repeat 5.1 with the new reference.
 
 Production: set `EMAIL_DELIVERY=cloudflare` and `EMAIL_SENDING_ENABLED=true` at the live switch
 (section 8); the smoke booking then confirms acknowledgement, confirmation and refund emails arrive.
@@ -198,6 +364,27 @@ Production: set `EMAIL_DELIVERY=cloudflare` and `EMAIL_SENDING_ENABLED=true` at 
   (no system access; manual requests).
 - Audit: operator actions are stored with the Access identity (`operator_actions`, migration 0005).
 
+### 6.1 Turnstile for production (owner)
+
+Verified 2026-10-31: Siteverify is called server-side for every request that would create a new hold
+(retries reuse their session); the hostname must be one of `TURNSTILE_EXPECTED_HOSTNAMES`
+(`chaniashoreexcursions.com,www.chaniashoreexcursions.com`, already in `wrangler.production.jsonc`); a real
+secret must return the action `checkout` (Cloudflare's test secrets report none and are refused in live
+mode); tokens are single use (Siteverify answers `timeout-or-duplicate`, the form resets the widget after any
+failed attempt); Siteverify unreachable or slower than 5 seconds fails closed (503, "No payment was taken").
+If the widget script cannot load (content blocker, network), the pay button stays disabled and a notice
+explains why. Tested on staging with Cloudflare test keys in enforce mode, Playwright Chromium and WebKit at
+desktop, 390×844 and 412×915 (managed widget, `size: flexible`, fits 390 px).
+
+1. Cloudflare dashboard → Turnstile → Add widget: name "Chania bookings", hostnames
+   `chaniashoreexcursions.com` and `www.chaniashoreexcursions.com`, mode **Managed**, no pre-clearance.
+2. Copy the site key (public) for the build: `NEXT_PUBLIC_TURNSTILE_SITE_KEY=<site key>` in the
+   booking-live build command (section 8 step 10).
+3. Secret: `npx wrangler secret put TURNSTILE_SECRET_KEY -c wrangler.production.jsonc` (paste at the prompt).
+4. Set `TURNSTILE_MODE=enforce` in `wrangler.production.jsonc` and deploy the Worker, then deploy the site.
+5. Check: one checkout from a phone completes; `curl` without a token gets 403 `TURNSTILE_FAILED`.
+6. Rollback: set `TURNSTILE_MODE=off` and redeploy the Worker (the widget in the page is then ignored).
+
 ## 7. Ops production apply order (only after ops production exists)
 
 1. Deploy ops production from an approved branch (see the ops integration branch report).
@@ -211,19 +398,21 @@ Production: set `EMAIL_DELIVERY=cloudflare` and `EMAIL_SENDING_ENABLED=true` at 
 
 Record every version id and bookmark in a private release log as you go.
 
-1. Gates cleared and recorded in code: guide coverage and vehicle copy via `emit-coverage` (section 1),
-   per-date sale approval, cancellation terms if they will be shown. `npm test` passes.
+1. Decisions recorded: legal/tax items in `docs/data-retention-policy.md` section 9 answered by the
+   accountant/adviser; cancellation terms if they will be shown. `npm test` passes.
 2. Merge the feature branch to `main` and push (owner approval).
 3. Note the current Pages production deployment for rollback (on 2026-10-30: `cd7e88ee`, commit
    `ef52840`; re-check on the day) and export it as the baseline:
    `git worktree add /tmp/chania-baseline <live commit> && (cd /tmp/chania-baseline && npm ci && npm run build && mv out /tmp/chania-baseline-out)`.
-4. D1: create, migrate 0001–0012, verify, record the bookmark (section 3).
+4. D1: create, migrate 0001–0013, verify, record the bookmark (section 3). Record the owner approval
+   (section 1.3); expect 0 releases.
 5. Worker (payments still off): replace the D1 id and Access placeholders, set secrets (section 2),
    `npx wrangler deploy -c wrangler.production.jsonc`, `curl https://bookings.chaniashoreexcursions.com/health`,
    record the version id. First-deploy rollback: `BOOKINGS_ENABLED=false` or remove the Custom Domain.
-6. Zone protections: add the checkout rate-limiting rule (section 9, abuse protection). Optional but
-   recommended: create the Turnstile widget (hostnames apex + www), set `TURNSTILE_SECRET_KEY`,
-   `TURNSTILE_MODE=enforce`, and build the site with `NEXT_PUBLIC_TURNSTILE_SITE_KEY=<site key>`.
+6. Zone protections: add the checkout rate-limiting rule (section 9, abuse protection). Turnstile at
+   launch (recommended; section 6.1): create the widget, set `TURNSTILE_SECRET_KEY`, `TURNSTILE_MODE=enforce`,
+   and build the site with `NEXT_PUBLIC_TURNSTILE_SITE_KEY=<site key>`. Both go together: a site key without
+   enforce is harmless, enforce without a site key in the build blocks every checkout.
 7. Stripe: restricted key, webhook endpoint, descriptor (section 4). Send a test event from the
    Dashboard: expect 200; a wrong signing secret must give 400.
 8. Live switch (code + env): `LIVE_PAYMENTS_CODE_ENABLED = true` (commit on `main`), then in
@@ -251,7 +440,8 @@ Record every version id and bookmark in a private release log as you go.
     `--booking-live`, cost-leak and credentials scans pass; the diff vs baseline shows only the approved
     FAQ, the schedule corrections, the Aptera booking panel and the two added `/book/ancient-aptera-chania-old-town/`
     routes. Then run the same command with `--deploy` and type `deploy booking-live`.
-11. Safe first real booking (section 12).
+11. Release the first date in `/admin/approvals` (section 1.3), then the safe first real booking
+    (section 12). Release further dates one by one.
 12. Watch for 48 hours: Worker logs (`ops_alert`), `/admin` alerts, Stripe webhook delivery failures,
     email bounces, rate-limit rule hits.
 
@@ -267,20 +457,22 @@ Rollback (fastest first):
   so late payments are still recorded. Never refund automatically; refund from `/admin` per booking.
 - D1: bookmark restore (section 3), last resort.
 
-## 9. Production readiness (assessed 2026-10-30, 23:15 UTC)
+## 9. Production readiness (assessed 2026-10-30, updated 2026-10-31)
 
 GREEN = ready and verified; AMBER = prepared, owner step or decision outstanding; RED = must be fixed
 before taking live payments.
 
 | Item | Status | Evidence and what remains |
 |---|---|---|
+| Owner approval + per-date release | GREEN in code and staging, AMBER production | Migration 0013, server-side gate in checkout, pool and hold insert, append-only audit (Worker tests + 33/33 staging API checks). Production: seed after D1 exists (section 1.3); no date released anywhere |
 | Secrets inventory | GREEN | Production names in section 2 (now incl. `RATE_LIMIT_SALT`, `TURNSTILE_SECRET_KEY`). Staging has `OPERATOR_TEST_TOKEN`, `OPS_SYNC_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `SUPPLIER_COSTS_JSON`, `RATE_LIMIT_SALT`, `TURNSTILE_SECRET_KEY` (Cloudflare always-pass test secret) |
 | Restricted Stripe key | AMBER | Worker accepts `rk_test_`/`rk_live_` in their own mode (unit tested). Key not created; rehearse with `rk_test_` on staging first (section 4.2) |
 | Webhook signature verification | GREEN | `constructEventAsync`; event ids deduplicated; live event on a non-live Worker refused. Staging: no signature → 400, bad signature → 400; webhook not rate limited (verified with a burst) |
 | CORS apex + www only | GREEN | Staging check: an unknown origin is not reflected |
 | Abuse protection | GREEN in code, AMBER zone rule | Rate-limit bindings (burst, approximate: a 10/min binding limited at about the 18th request in a probe) behind hard D1 caps: 20 checkouts per IP per hour, 10 per email per hour, 4 active holds per IP, 2 per email, 10 held seats per IP per departure; retries with the same idempotency key are not counted; 413 on oversized bodies; Turnstile behind `TURNSTILE_MODE` (verified with Cloudflare test keys on staging). Verified live on staging (28/28 checks). Owner adds the zone rule: `chaniashoreexcursions.com` → Security → WAF → Rate limiting rules → expression `(http.host eq "bookings.chaniashoreexcursions.com" and http.request.method eq "POST" and http.request.uri.path eq "/api/bookings/checkout")`, characteristics IP, 10 requests per minute (or the plan's shortest period), action Block, 10 minutes. It must never match `/api/stripe/webhook` |
 | Holds and late payments | GREEN | Checkout Session expires after 31 minutes (Stripe minimum 30); seats held 31 + `HOLD_GRACE_MINUTES` (5) = 36 minutes. A payment completing after the hold lapsed re-acquires seats if available; otherwise the booking is flagged `action_required` with an ops alert, never auto-refunded |
-| Email delivery | AMBER | Cloudflare Email Sending built; staging sends accepted by Cloudflare; receipt and SPF/DKIM/DMARC in `info@wowatour.com` not yet confirmed by the owner (section 5) |
+| Email delivery | AMBER | Cloudflare Email Sending built; staging sends accepted by Cloudflare; receipt and SPF/DKIM/DMARC in `info@wowatour.com` not yet confirmed by the owner (section 5.1); replacement test prepared, not sent (5.2) |
+| Turnstile | GREEN in code, AMBER production widget | Siteverify hostname + action, single use, 5-second fail-closed timeout, blocked-widget notice; Playwright Chromium + WebKit, 3 viewports, on staging in enforce mode with test keys. Owner creates the widget (section 6.1) |
 | Statement descriptor | AMBER | Owner decision, account-wide (section 4.3); production suffix unset meanwhile |
 | Booking-live build | GREEN | Approval-gated profile (section 8 step 10); rehearsed on staging against the staging Worker (`booking-live-rehearsal`), Playwright Chromium + WebKit at desktop, 390×844, 412×915 |
 | PII encryption and retention | AMBER | Policy: `docs/data-retention-policy.md` (owner to confirm periods and the controller entity). Abuse data purged automatically after 48 hours; business records are never deleted automatically |
@@ -292,36 +484,44 @@ before taking live payments.
 | Alert routing | AMBER | Pipeline (cron → `ops_alerts` → `email_outbox` → Cloudflare Email Sending → `info@wowatour.com`) works on staging up to "accepted by Cloudflare"; owner confirms receipt |
 | Monitoring | AMBER | Workers observability on in the production config; owner to add a Cloudflare notification for Worker error rate and Stripe webhook failure emails to `info@wowatour.com` |
 | PII-free logging | GREEN | Email logs mask addresses; alerts, cron and ops-sync lines carry booking references only; abuse counters store keyed hashes, not IPs or emails |
-| Dependencies | AMBER | `npm audit --omit=dev`: in-range fixes applied (lockfile only); 3 remain, all inside `next` 16.2.9 (its bundled postcss and sharp). The critical advisories concern the Next.js server runtime (Server Actions, middleware, image optimisation, caching), which a static export on Pages does not run. Upgrade to `next` ≥ 16.4.3 as a separate change with the full check suite |
-| Secret scanning | GREEN | `gitleaks` 8.30.1 over full git history: 2 findings, both a test UUID used as an idempotency key (false positives); `scripts/credentials-scan.mjs` passes on `out/` and tracked files |
+| Dependencies | AMBER (not a launch blocker) | `npm audit --omit=dev` (2026-10-31): 3 findings, all inside `next` 16.2.9 (its bundled postcss and sharp). Every Next.js advisory concerns the server runtime (Server Actions, middleware/proxy, Image Optimization API, ISR/cache, `next/og`, dev server); this site is `output: "export"` with `images.unoptimized`, no middleware, Server Actions or `next/og`, served as static files by Pages. PostCSS issues need attacker-controlled CSS at build time; sharp is only used by the image optimiser, which is off. No upgrade for launch; upgrade to `next` ≥ 16.4.3 later as its own change with the full check suite |
+| Secret scanning | GREEN | `gitleaks` 8.30.1 over full git history: 2 findings, both a test UUID used as an idempotency key (false positives); 2026-10-31 commits scanned separately (section 10); `scripts/credentials-scan.mjs` and the cost-leak scan pass on `out/` and tracked files; private rates and the supplier name absent from every tracked file and from `out/` |
 
-## 10. Verification record (2026-10-30, about 23:15 UTC)
+## 10. Verification record (2026-10-31)
 
-- Branch `feature/aptera-old-town-booking`: unit and Worker tests (incl. evidence gate, abuse,
-  Turnstile, holds, email, booking-live gate) pass, typecheck clean, lint 0 errors.
-- Staging Worker `chania-bookings-staging`: active `e3892d8a` (code `4aee3fd`); before this phase
-  `597eea04` (rollback target); temporary E2E version `2b577cbe` was live 22:55–23:01 UTC and rolled
-  back. D1 migration 0012 applied after a Time Travel bookmark. Pages previews: `f08f3f71`
-  (booking-live rehearsal, commit `4cfba2d`), `8189b1a6` (test profile, commit `9b9efb9`, current alias).
-- Staging live checks 28/28: rate limits and D1 caps, idempotent retries, Turnstile enforcement, hold
-  length, webhook carve-out, real dates blocked (409), email accepted by Cloudflare.
-- Playwright, Chromium and WebKit at desktop, 390×844 and 412×915, on both staging profiles: all pass
-  (skips by design for one-per-browser payment scenarios).
+- Commits on `feature/aptera-old-town-booking` (local, not pushed): `afa52e9` owner approval + per-date
+  release (replaces the evidence-hash gate), `7b74fca` Turnstile action/timeout/notice, `3a50115` E2E updates,
+  plus the documentation commit. Unit and Worker tests: 306 pass; typecheck clean; lint 0 errors (6 old warnings).
+- Staging Worker `chania-bookings-staging`: `e3892d8a` (code `4aee3fd`) → `db2c6832` (code `afa52e9`) →
+  **`71b909a0` (code `7b74fca`, active)**; temporary E2E version `eb40491b` (per-IP caps raised) was live
+  07:56–08:05 UTC and rolled back. Rollback: `npx wrangler rollback e3892d8a-1458-4789-971e-52028e3d68dd`
+  (the old code ignores the 0013 tables and keeps Aptera closed).
+- Staging D1: bookmark `000000cf-00000000-00005115-ff1f197122db563012e00585466428db` before 0013; approval
+  seeded; 0 real releases. Pages preview `48fcb777` (commit `7b74fca`, profile test, current alias); before:
+  `8189b1a6`.
+- Staging API checks 33/33 (29 in the main run; 4 re-run on departures without leftover paid TEST bookings):
+  owner gate in all states, real dates `409 NOT_RELEASED_FOR_SALE`, Turnstile enforcement, rate limits and D1
+  caps, idempotent retries, 36-minute holds, webhook carve-out.
+- Siteverify called directly with Cloudflare's test secrets: always-pass → success (hostname `example.com`,
+  no action); always-fail → `invalid-input-response`; spent → `timeout-or-duplicate`.
+- Playwright on staging, Chromium and WebKit at desktop, 390×844 and 412×915: 56 passed, 16 skipped by design
+  (card scenarios run once per browser). Firefox not run this time.
 - `safe-deploy.sh` check only against an export of `cd7e88ee`: profile `off` → only the approved FAQ and
-  schedule corrections differ; profile `booking-live` (dry-run approval) → additionally the Aptera
-  booking panel and the two Aptera `/book/` routes; no other page, route, sitemap, robots.txt,
-  `_headers` or `_redirects` change.
+  schedule corrections differ; profile `booking-live` (dry-run approval) → additionally the Aptera booking
+  panel and the two Aptera `/book/` routes.
 
 ## 11. Remaining blockers before release
 
-1. Written guide coverage for all 16 dates, filed with evidence hashes (release gate), then per-date
-   sale approval.
-2. The supplier's written vehicle confirmation filed with its hash (`APTERA_VEHICLE_CONFIRMATION`).
-3. Supplier written commitments: 72-hour decision, rates, cancellation terms, insurance, licence.
-4. Statement descriptor decision (account-wide; section 4.3).
-5. Owner confirmation that staging email arrived with SPF/DKIM/DMARC pass (section 5).
-6. Owner creation of production resources (D1, Worker, Access application, Stripe key and webhook,
-   WAF rule, optional Turnstile widget) and release authorisation (approval file).
+1. Legal/tax decisions (data-retention policy section 9): seller entity, VAT scheme and Greek VAT exposure,
+   Greek tourism licensing route for a UK company (Greek agent or contracting through a licensed Greek
+   agency), licensed guide confirmation, insurance, package-travel position, myDATA.
+2. Owner confirmation that staging email arrived with SPF/DKIM/DMARC pass (section 5.1).
+3. Statement descriptor decision (account-wide; section 4.3).
+4. Owner creation of production resources (D1 + approval seed, Worker and secrets, Access application,
+   Stripe restricted key and webhook, WAF rule, Turnstile widget) and release authorisation (approval file).
+5. Per-date release of the first date by the owner, then the safe first real booking (section 12).
+6. Business risk, not a system gate: supplier's written cancellation terms, rate confirmation and release
+   deadline (owner-confirmed; correspondence retained externally).
 7. Optional for launch: ops production and the ops merge (bookings are handled in `/admin` meanwhile).
 
 ## 12. Safe first real booking
