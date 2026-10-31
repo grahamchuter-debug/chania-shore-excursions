@@ -88,7 +88,7 @@ function securityHeaders(): Record<string, string> {
 
 export function htmlPage(title: string, body: string, actor: string | null, status = 200): Response {
   const signedIn = actor
-    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/admin/departures">Departures &amp; alerts</a> · <a href="/admin/approvals">Owner approvals &amp; sale release</a> · <a href="/admin/email-test">Email test</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
+    ? `<div class="topbar"><span>Signed in as ${escapeHtml(actor)}</span><span><a href="/admin/bookings">All bookings</a> · <a href="/admin/departures">Departures &amp; alerts</a> · <a href="/admin/approvals">Owner approvals &amp; sale release</a> · <a href="/admin/approvals/launch-gates">Launch gates</a> · <a href="/admin/email-test">Email test</a> · <a href="/cdn-cgi/access/logout">Sign out</a></span></div>`
     : "";
   const html = `<!DOCTYPE html>
 <html lang="en">

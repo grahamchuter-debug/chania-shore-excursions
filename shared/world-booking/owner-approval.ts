@@ -12,8 +12,12 @@ import { VEHICLE_SEATS, departureCapacity, type DepartureConfig } from "./depart
 
 export const OWNER_CONFIRMED_LABEL = "Owner confirmed — supplier correspondence retained externally" as const;
 
-/** Exact wording for an owner risk acceptance (migration 0014 CHECK). Never a document check. */
-export const RISK_ACCEPTED_LABEL = "Owner accepted the risk — supplier documents not inspected" as const;
+/**
+ * Supplier basis recorded on every owner approval (migration 0015 CHECK). It covers the commercial
+ * confirmation only: it is not a document inspection and not legal clearance.
+ */
+export const SUPPLIER_BASIS_STATEMENT =
+  "Owner confirms supplier availability, guide arrangements and commercial terms from correspondence retained externally. Supporting supplier insurance/licensing documents have not been independently inspected unless separately recorded." as const;
 
 export type ApprovedVehicleType = "minivan6" | "sprinter10" | "sprinter19";
 

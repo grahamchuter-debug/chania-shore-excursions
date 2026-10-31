@@ -71,9 +71,11 @@ class Statement {
 
 export type SqliteD1 = D1Database & { sqlite: SqliteDatabase; query: <T>(sql: string, ...params: unknown[]) => T[] };
 
-export function createSqliteD1(): SqliteD1 {
+/** `beforeMigration` runs SQL against the schema as it was just before the named migration file. */
+export function createSqliteD1(beforeMigration: Record<string, (db: SqliteDatabase) => void> = {}): SqliteD1 {
   const db = new DatabaseSync(":memory:");
   for (const file of readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort()) {
+    beforeMigration[file]?.(db);
     db.exec(readFileSync(path.join(MIGRATIONS_DIR, file), "utf8"));
   }
   // D1 runs each batch as one transaction, one at a time; chain them so concurrent callers queue too.

@@ -1,22 +1,24 @@
 #!/usr/bin/env node
 /**
- * Owner approval SQL generator for the bookings D1 database (migrations 0013 and 0014).
+ * Owner approval SQL generator for the bookings D1 database (migrations 0013–0015).
  *
  * Writes SQL to a file (default under config/private/sql/, which is gitignored) for
  * `wrangler d1 execute <db> --remote --file <file>`. It never connects to Cloudflare itself.
  * Every statement is idempotent and writes its owner_approval_audit row.
  *
  *   seed            --config=config/private/owner-approval-aptera-2027.json --by="<who records it>"
- *   test-approval   --departure=TEST-APT-2027-06-24-OWNER [--seats=6 --types=minivan6 --licensed=1 --with-test-risk-acceptance] --by=...
+ *   test-approval   --departure=TEST-APT-2027-06-24-OWNER [--seats=6 --types=minivan6 --licensed=1] --by=...
  *   release         --product=<id> --departure=<id> --by=... [--reason=...]
  *   withdraw        --product=<id> --departure=<id> --by=... [--reason=...]
  *   revoke          --approval=<id> --reason=... --by=...
  *   attach          <file> [<file>...] --approval=<id> --by=... [--inspected-by=<name who read it>]
  *   attach-folder   [--folder=config/private/supplier-correspondence] --approval=<id> --by=...
- *   risk-accept     --approval=<id> --owner="<owner name>" --date=YYYY-MM-DD --missing="<documents missing>" --statement="<why>" --by=...
- *   risk-withdraw   --acceptance=<RA-id> --reason=... --by=...
+ *   confirm-basis   --approval=<id> --owner="<owner name>" --by=...      (only for an approval recorded before 0015)
+ *   gate-signoff    --gate=<key> --outcome=cleared|owner_accepts_risk|attested --summary="..." --owner="<owner>" --date=YYYY-MM-DD --by=...
+ *   gate-withdraw   --signoff=<LG-id> --reason=... --by=...
  *
- * A release needs an inspected attachment or an active owner risk acceptance for its approval (0014).
+ * Every approval records the supplier basis statement (one owner step, 0015); each date still needs its own
+ * release. Launch-gate sign-offs (legal/safety diligence, owner attestations) are separate and never implied.
  * Supplier names and rates come only from private config; the generated SQL is private too.
  */
 import { createHash } from "node:crypto";
@@ -25,7 +27,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const OWNER_CONFIRMED_LABEL = "Owner confirmed — supplier correspondence retained externally";
-export const RISK_ACCEPTED_LABEL = "Owner accepted the risk — supplier documents not inspected";
+export const SUPPLIER_BASIS_STATEMENT =
+  "Owner confirms supplier availability, guide arrangements and commercial terms from correspondence retained externally. Supporting supplier insurance/licensing documents have not been independently inspected unless separately recorded.";
+export const LEGAL_GATES = ["supplier_due_diligence", "vat_toms", "operating_licensing_liability"];
+export const ATTESTATION_GATES = ["waf_rate_limit", "production_email_received"];
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_FOLDER = path.join(ROOT, "config/private/supplier-correspondence");
 
@@ -80,7 +85,8 @@ export function seedSql(config, rates, { by, at }) {
   const termsId = `${c.supplier.id}:${c.terms.version}`;
   const statements = [
     `-- Owner approval ${c.approvalId} (${c.productId}). PRIVATE: contains supplier rates. Generated ${at}.`,
-    `-- Label: ${OWNER_CONFIRMED_LABEL}. This does NOT release any departure for sale.`,
+    `-- Label: ${OWNER_CONFIRMED_LABEL}. Supplier basis: ${SUPPLIER_BASIS_STATEMENT}`,
+    `-- This does NOT release any departure for sale and is NOT legal clearance (launch gates are separate).`,
     `${audit({ action: "terms_recorded", actor: by, detail: `${termsId} (${c.terms.source ?? "owner_statement"}, rates recorded privately)`, at })}
   WHERE NOT EXISTS (SELECT 1 FROM supplier_terms WHERE id = ${q(termsId)});`,
     `INSERT INTO supplier_terms (id, supplier_id, terms_version, summary, rates_json, source, recorded_by, recorded_at)
@@ -91,15 +97,17 @@ export function seedSql(config, rates, { by, at }) {
       productId: c.productId,
       action: "approval_created",
       actor: by,
-      detail: `${c.departures.length} departures; ${cap.seatsPerDeparture} seats/departure; ${cap.maxVehicles} vehicle(s) ${(cap.vehicleTypes ?? []).join("+")}; guides L${cap.licensedGuides ?? 0}/E${cap.englishGuides ?? 0}; terms ${termsId}; owner ${c.owner}; ${c.approvalDate}`,
+      detail: `${c.departures.length} departures; ${cap.seatsPerDeparture} seats/departure; ${cap.maxVehicles} vehicle(s) ${(cap.vehicleTypes ?? []).join("+")}; guides L${cap.licensedGuides ?? 0}/E${cap.englishGuides ?? 0}; terms ${termsId}; owner ${c.owner}; ${c.approvalDate}; supplier basis statement confirmed`,
       at,
     })}
   WHERE NOT EXISTS (SELECT 1 FROM owner_approvals WHERE id = ${q(c.approvalId)});`,
     `INSERT INTO owner_approvals (id, product_id, supplier_id, supplier_name, owner_name, approval_date, label, terms_id,
-    seats_per_departure, max_vehicles, vehicle_types_json, licensed_guides, english_guides, owner_statement, status, created_by, created_at)
+    seats_per_departure, max_vehicles, vehicle_types_json, licensed_guides, english_guides, owner_statement, status, created_by, created_at,
+    supplier_basis, supplier_basis_confirmed_by, supplier_basis_confirmed_at, supplier_basis_source)
   SELECT ${q(c.approvalId)}, ${q(c.productId)}, ${q(c.supplier.id)}, ${q(c.supplier.name)}, ${q(c.owner)}, ${q(c.approvalDate)}, ${q(OWNER_CONFIRMED_LABEL)}, ${q(termsId)},
     ${q(Number(cap.seatsPerDeparture))}, ${q(Number(cap.maxVehicles))}, ${q(JSON.stringify(cap.vehicleTypes ?? []))}, ${q(Number(cap.licensedGuides ?? 0))}, ${q(Number(cap.englishGuides ?? 0))},
-    ${q(c.ownerStatement)}, 'active', ${q(by)}, ${q(at)}
+    ${q(c.ownerStatement)}, 'active', ${q(by)}, ${q(at)},
+    ${q(SUPPLIER_BASIS_STATEMENT)}, ${q(c.owner)}, ${q(at)}, 'with_approval'
   WHERE NOT EXISTS (SELECT 1 FROM owner_approvals WHERE id = ${q(c.approvalId)});`,
   ];
   for (const departureId of c.departures) {
@@ -116,10 +124,10 @@ export function releaseSql({ product, departure, by, reason = null, at }) {
   const covering = `(SELECT a.id FROM owner_approvals a JOIN owner_approval_departures d ON d.approval_id = a.id
     WHERE a.status = 'active' AND d.product_id = ${q(product)} AND d.departure_id = ${q(departure)}
     ORDER BY a.approval_date DESC, a.created_at DESC LIMIT 1)`;
-  const basis = `(EXISTS (SELECT 1 FROM owner_approval_attachments WHERE approval_id = ${covering} AND inspected_at IS NOT NULL)
-    OR EXISTS (SELECT 1 FROM owner_risk_acceptances WHERE approval_id = ${covering} AND status = 'active'))`;
-  return `-- Release ${departure} for sale (only works under an active owner approval covering it that has an
--- inspected supplier document or an active owner risk acceptance; otherwise nothing is written).
+  const basis = `(EXISTS (SELECT 1 FROM owner_approvals WHERE id = ${covering} AND supplier_basis IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM owner_approval_attachments WHERE approval_id = ${covering} AND inspected_at IS NOT NULL))`;
+  return `-- Release ${departure} for sale (only works under an active owner approval covering it that records the
+-- supplier basis statement, or has an inspected supplier document; otherwise nothing is written).
 INSERT INTO owner_approval_audit (approval_id, product_id, departure_id, action, actor, source, detail, created_at)
   SELECT ${covering}, ${q(product)}, ${q(departure)}, 'departure_released', ${q(by)}, 'seed_sql', ${q(reason)}, ${q(at)}
   WHERE ${covering} IS NOT NULL AND ${basis}
@@ -189,40 +197,40 @@ export function attachSql({ approval, files, by, inspectedBy = null, storageNote
   return out.join("\n\n") + "\n";
 }
 
-/** Owner risk acceptance for one approval (labelled; never a document check). Idempotent per id. */
-export function riskAcceptSql({ approval, owner, date, missing, statement, by, at, id = null, source = "seed_sql" }) {
+/** Adds the supplier basis statement, once, to an active approval recorded before migration 0015. */
+export function confirmBasisSql({ approval, owner, by, at }) {
   requireValue(approval, "--approval");
   requireValue(owner, "--owner");
-  requireValue(missing, "--missing");
-  requireValue(statement, "--statement");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date ?? ""))) throw new Error("--date must be YYYY-MM-DD");
-  const raId = id ?? `RA-${createHash("sha256").update(`${approval}:${owner}:${date}:${at}`).digest("hex").slice(0, 12)}`;
-  return `-- Owner risk acceptance ${raId} for ${approval}: ${RISK_ACCEPTED_LABEL}.
--- It lets dates under this approval be released without an inspected supplier document. It releases nothing itself.
-INSERT INTO owner_risk_acceptances (id, approval_id, product_id, risk, label, missing_items, owner_statement, accepted_by, acceptance_date, recorded_by, source, recorded_at, status)
-  SELECT ${q(raId)}, id, product_id, 'supplier_documents', ${q(RISK_ACCEPTED_LABEL)}, ${q(missing)}, ${q(statement)}, ${q(owner)}, ${q(date)}, ${q(by)}, ${q(source)}, ${q(at)}, 'active'
-  FROM owner_approvals WHERE id = ${q(approval)} AND status = 'active'
-    AND NOT EXISTS (SELECT 1 FROM owner_risk_acceptances WHERE id = ${q(raId)});
+  return `-- Supplier basis statement for ${approval} (an approval recorded before 0015). Releases nothing.
+UPDATE owner_approvals SET supplier_basis = ${q(SUPPLIER_BASIS_STATEMENT)}, supplier_basis_confirmed_by = ${q(`${owner} (recorded by ${by})`)},
+    supplier_basis_confirmed_at = ${q(at)}, supplier_basis_source = 'added_to_existing_approval'
+  WHERE id = ${q(approval)} AND status = 'active' AND supplier_basis IS NULL;
 `;
 }
 
-/** Withdraws a risk acceptance and the releases that relied only on it, like the admin action. */
-export function riskWithdrawSql({ acceptance, reason, by, at }) {
-  requireValue(acceptance, "--acceptance");
+/** Owner sign-off for one launch gate (legal/safety diligence or an attestation). Idempotent per id. */
+export function gateSignoffSql({ gate, outcome, summary, owner, date, by, at, id = null, source = "seed_sql" }) {
+  const legal = LEGAL_GATES.includes(gate);
+  if (!legal && !ATTESTATION_GATES.includes(gate)) throw new Error(`--gate must be one of ${[...LEGAL_GATES, ...ATTESTATION_GATES].join(", ")}`);
+  const allowed = legal ? ["cleared", "owner_accepts_risk"] : ["attested"];
+  if (!allowed.includes(outcome)) throw new Error(`--outcome for ${gate} must be ${allowed.join(" or ")}`);
+  requireValue(summary, "--summary");
+  requireValue(owner, "--owner");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date ?? ""))) throw new Error("--date must be YYYY-MM-DD");
+  const signoffId = id ?? `LG-${createHash("sha256").update(`${gate}:${owner}:${date}:${at}`).digest("hex").slice(0, 12)}`;
+  return `-- Launch gate sign-off ${signoffId}: ${gate} = ${outcome}. An owner record, not legal clearance by the system.
+INSERT INTO launch_gate_signoffs (id, gate, outcome, summary, signed_by, signoff_date, recorded_by, source, recorded_at, status)
+  SELECT ${q(signoffId)}, ${q(gate)}, ${q(outcome)}, ${q(summary)}, ${q(owner)}, ${q(date)}, ${q(by)}, ${q(source)}, ${q(at)}, 'active'
+  WHERE NOT EXISTS (SELECT 1 FROM launch_gate_signoffs WHERE id = ${q(signoffId)});
+`;
+}
+
+export function gateWithdrawSql({ signoff, reason, by, at }) {
+  requireValue(signoff, "--signoff");
   requireValue(reason, "--reason");
-  const approval = `(SELECT approval_id FROM owner_risk_acceptances WHERE id = ${q(acceptance)} AND status = 'active')`;
-  const unsupported = `NOT EXISTS (SELECT 1 FROM owner_approval_attachments WHERE approval_id = ${approval} AND inspected_at IS NOT NULL)
-    AND NOT EXISTS (SELECT 1 FROM owner_risk_acceptances WHERE approval_id = ${approval} AND status = 'active' AND id <> ${q(acceptance)})`;
-  return `-- Withdraw owner risk acceptance ${acceptance}; dates released only on its basis are withdrawn from sale.
-INSERT INTO owner_approval_audit (approval_id, product_id, departure_id, action, actor, source, detail, created_at)
-  SELECT approval_id, product_id, departure_id, 'departure_withdrawn', ${q(by)}, 'seed_sql', 'owner risk acceptance withdrawn', ${q(at)}
-  FROM departure_sale_releases WHERE approval_id = ${approval} AND status = 'released' AND ${unsupported};
-
-UPDATE departure_sale_releases SET status = 'withdrawn', changed_by = ${q(by)}, changed_at = ${q(at)}, reason = ${q(`risk acceptance withdrawn: ${reason}`)}
-  WHERE approval_id = ${approval} AND status = 'released' AND ${unsupported};
-
-UPDATE owner_risk_acceptances SET status = 'withdrawn', withdrawn_by = ${q(by)}, withdrawn_at = ${q(at)}, withdraw_reason = ${q(reason)}
-  WHERE id = ${q(acceptance)} AND status = 'active';
+  return `-- Withdraw launch gate sign-off ${signoff}; the gate is open again.
+UPDATE launch_gate_signoffs SET status = 'withdrawn', withdrawn_by = ${q(by)}, withdrawn_at = ${q(at)}, withdraw_reason = ${q(reason)}
+  WHERE id = ${q(signoff)} AND status = 'active';
 `;
 }
 
@@ -279,19 +287,7 @@ function main() {
       ownerStatement: "TEST approval for a TEST departure on staging only.",
       departures: [departure],
     };
-    let sql = seedSql(config, { test: true }, { by, at });
-    if (flags["with-test-risk-acceptance"]) {
-      sql += `\n${riskAcceptSql({
-        approval: config.approvalId,
-        owner: "TEST (staging gating demo)",
-        date: at.slice(0, 10),
-        missing: "TEST: no supplier documents (staging demonstration only)",
-        statement: "TEST risk acceptance for a TEST departure on staging only.",
-        by,
-        at,
-      })}`;
-    }
-    writeOut(sql, flags, `test-approval-${departure}`);
+    writeOut(seedSql(config, { test: true }, { by, at }), flags, `test-approval-${departure}`);
     return;
   }
   if (command === "release" || command === "withdraw") {
@@ -318,16 +314,20 @@ function main() {
     writeOut(attachSql({ approval, files: files.map(fileFingerprint), by, inspectedBy: flags["inspected-by"] ?? null, storageNote, at }), flags, `attach-${approval}`);
     return;
   }
-  if (command === "risk-accept") {
+  if (command === "confirm-basis") {
+    writeOut(confirmBasisSql({ approval: flags.approval, owner: flags.owner, by, at }), flags, `confirm-basis-${flags.approval}`);
+    return;
+  }
+  if (command === "gate-signoff") {
     writeOut(
-      riskAcceptSql({ approval: flags.approval, owner: flags.owner, date: flags.date, missing: flags.missing, statement: flags.statement, by, at }),
+      gateSignoffSql({ gate: flags.gate, outcome: flags.outcome, summary: flags.summary, owner: flags.owner, date: flags.date, by, at }),
       flags,
-      `risk-accept-${flags.approval}`,
+      `gate-signoff-${flags.gate}`,
     );
     return;
   }
-  if (command === "risk-withdraw") {
-    writeOut(riskWithdrawSql({ acceptance: flags.acceptance, reason: flags.reason, by, at }), flags, `risk-withdraw-${flags.acceptance}`);
+  if (command === "gate-withdraw") {
+    writeOut(gateWithdrawSql({ signoff: flags.signoff, reason: flags.reason, by, at }), flags, `gate-withdraw-${flags.signoff}`);
     return;
   }
   throw new Error(`unknown command ${command}`);

@@ -4,28 +4,31 @@ import { setStripeFactoryForTests } from "../src/stripe";
 import { setAccessJwksFetcherForTests } from "../src/access-auth";
 import {
   addApprovalAttachment,
+  confirmSupplierBasis,
   createOwnerApproval,
   markAttachmentInspected,
   ownerLaunchState,
-  recordRiskAcceptance,
   recordSupplierTerms,
   releaseDepartureForSale,
   revokeOwnerApproval,
   SUPPLIER_BASIS_MISSING,
+  supplierBasis,
   withdrawDepartureFromSale,
-  withdrawRiskAcceptance,
 } from "../src/owner-approvals";
+import { LAUNCH_GATES, NOT_LEGAL_CLEARANCE, launchGateStates, recordGateSignoff, withdrawGateSignoff } from "../src/launch-gates";
 import { acquireSeats } from "../src/inventory";
 import { claimContext, findDepartureWithTour, scheduledProduct } from "../src/catalogue";
 import { departureSaleBlock } from "../../../shared/world-booking/departures";
 import { APTERA_DEPARTURES_2027 } from "../../../shared/destinations/chania-departures";
-import { OWNER_CONFIRMED_LABEL, RISK_ACCEPTED_LABEL, onlineSeatCap } from "../../../shared/world-booking/owner-approval";
+import { OWNER_CONFIRMED_LABEL, SUPPLIER_BASIS_STATEMENT, onlineSeatCap } from "../../../shared/world-booking/owner-approval";
 // @ts-expect-error -- plain ESM script without type declarations
-import { seedSql, releaseSql, revokeSql, attachSql, riskAcceptSql, riskWithdrawSql, ratesFromEconomics } from "../../../scripts/owner-approval.mjs";
+import * as cli from "../../../scripts/owner-approval.mjs";
 import { createFakeStripe, TEST_WEBHOOK_SECRET, type FakeStripe } from "./fake-stripe";
 import { createSqliteD1, type SqliteD1 } from "./sqlite-d1";
 
+const { seedSql, releaseSql, revokeSql, attachSql, confirmBasisSql, gateSignoffSql, gateWithdrawSql, ratesFromEconomics } = cli;
 const PRODUCT = "ancient-aptera-chania-old-town";
+const OLD_RISK_LABEL = "Owner accepted the risk — supplier documents not inspected";
 const OWNER_TEST = "TEST-APT-2027-06-24-OWNER";
 const API = "https://chania-bookings-staging.test";
 const ACTOR = "info@wowatour.com";
@@ -98,19 +101,8 @@ async function terms(id = "test-supplier", version = "v1") {
   return r.id;
 }
 
-async function acceptRisk(approvalId: string) {
-  const r = await recordRiskAcceptance(
-    env,
-    { approvalId, acceptedBy: "Graham Chuter", acceptanceDate: "2026-10-31", missingItems: "TEST: written terms", ownerStatement: "TEST acceptance", ownerAccepts: true },
-    ACTOR,
-    "test",
-  );
-  if (!r.ok) throw new Error(r.message);
-  return r.id;
-}
-
-/** Approval plus, unless `basis: "none"`, an owner risk acceptance so that its dates can be released. */
-async function approve(departureIds: string[], overrides: Record<string, unknown> = {}, { basis = "risk" }: { basis?: "risk" | "none" } = {}) {
+/** Combined owner approval: it records the supplier basis statement, so each date can then be released. */
+async function approve(departureIds: string[], overrides: Record<string, unknown> = {}) {
   const termsId = (overrides.termsId as string) ?? (await terms(`sup-${Math.random().toString(36).slice(2, 8)}`));
   const r = await createOwnerApproval(
     env,
@@ -134,9 +126,33 @@ async function approve(departureIds: string[], overrides: Record<string, unknown
     "test",
   );
   if (!r.ok) throw new Error(r.message);
-  if (basis === "risk") await acceptRisk(r.id);
   return r.id;
 }
+
+/** A database holding an approval recorded before 0015 (no statement) and a 0014 risk acceptance, then migrated. */
+function legacyDatabase(departureIds: string[]): string {
+  const id = "OA-LEGACY-1";
+  db = createSqliteD1({
+    "0015_combined_owner_approval.sql": (raw) =>
+      raw.exec(`
+        INSERT INTO supplier_terms (id, supplier_id, terms_version, summary, source, recorded_by, recorded_at)
+          VALUES ('legacy:v1', 'legacy', 'v1', 'TEST terms', 'owner_statement', 'x', '2026-10-30T00:00:00Z');
+        INSERT INTO owner_approvals (id, product_id, supplier_id, supplier_name, owner_name, approval_date, label, terms_id,
+            seats_per_departure, max_vehicles, vehicle_types_json, licensed_guides, english_guides, owner_statement, created_by, created_at)
+          VALUES ('${id}', '${PRODUCT}', 'legacy', 'TEST supplier', 'Graham Chuter', '2026-10-30', '${OWNER_CONFIRMED_LABEL}', 'legacy:v1',
+            10, 1, '["minivan6","sprinter10"]', 1, 0, 'TEST statement', 'x', '2026-10-30T00:00:00Z');
+        ${departureIds
+          .map((d) => `INSERT INTO owner_approval_departures (approval_id, product_id, departure_id, departure_date) VALUES ('${id}', '${PRODUCT}', '${d}', '${findDepartureWithTour(makeEnv(), d)!.departure.date}');`)
+          .join("\n")}
+        INSERT INTO owner_risk_acceptances (id, approval_id, product_id, risk, label, missing_items, owner_statement, accepted_by, acceptance_date, recorded_by, source, recorded_at)
+          VALUES ('RA-old', '${id}', '${PRODUCT}', 'supplier_documents', '${OLD_RISK_LABEL}', 'x', 'x', 'Graham Chuter', '2026-10-30', 'x', 'test', '2026-10-30T00:00:00Z');
+      `),
+  });
+  env = makeEnv();
+  return id;
+}
+
+const gateInput = (gate: string, outcome: string) => ({ gate, outcome, summary: "TEST", signedBy: "Graham Chuter", signoffDate: "2026-10-31", ownerConfirms: true });
 
 const audit = () => db.query<Json>(`SELECT * FROM owner_approval_audit ORDER BY id`);
 
@@ -169,8 +185,9 @@ describe("owner approval schema: append-only audit, revoke-only approvals", () =
     expect(() => db.sqlite.exec(`DELETE FROM supplier_terms`)).toThrow(/versioned/);
     expect(() =>
       db.sqlite.exec(
-        `INSERT INTO owner_approvals (id, product_id, supplier_id, supplier_name, owner_name, approval_date, label, terms_id, seats_per_departure, max_vehicles, vehicle_types_json, owner_statement, created_by, created_at)
-         VALUES ('X', 'p', 's', 's', 'o', '2026-10-31', 'Independently verified', 'test-supplier:v1', 10, 1, '[]', 'x', 'x', 'x')`,
+        `INSERT INTO owner_approvals (id, product_id, supplier_id, supplier_name, owner_name, approval_date, label, terms_id, seats_per_departure, max_vehicles, vehicle_types_json, owner_statement, created_by, created_at,
+           supplier_basis, supplier_basis_confirmed_by, supplier_basis_confirmed_at, supplier_basis_source)
+         VALUES ('X', 'p', 's', 's', 'o', '2026-10-31', 'Independently verified', 'test-supplier:v1', 10, 1, '[]', 'x', 'x', 'x', '${SUPPLIER_BASIS_STATEMENT}', 'o', 'x', 'with_approval')`,
       ),
     ).toThrow(/CHECK constraint/);
   });
@@ -399,8 +416,11 @@ describe("admin owner-approval pages (Cloudflare Access)", () => {
     expect(db.query(`SELECT * FROM supplier_terms`)).toHaveLength(0);
   });
 
-  it("records terms and an approval, then needs an explicit, confirmed release per date", async () => {
+  it("records terms and ONE combined approval, then needs an explicit, confirmed release per date", async () => {
     expect((await admin("POST", "/admin/approvals/terms", { supplierId: "ground-partner", termsVersion: "2027-v1", summary: "TEST", ratesJson: '{"guide": 1}', source: "owner_statement" })).status).toBe(303);
+    const form = await admin("GET", "/admin/approvals/new");
+    expect(form.text).toContain(SUPPLIER_BASIS_STATEMENT);
+    expect(form.text).toContain(NOT_LEGAL_CLEARANCE);
     const created = await admin("POST", "/admin/approvals", {
       productId: PRODUCT,
       ownerName: "Graham Chuter",
@@ -429,19 +449,13 @@ describe("admin owner-approval pages (Cloudflare Access)", () => {
     expect(unconfirmed.status).toBe(400);
     expect((await checkout(OWNER_TEST)).json.code).toBe("NOT_RELEASED_FOR_SALE");
 
-    expect(page.text).toContain("MISSING: no inspected supplier document and no owner risk acceptance");
-    const noBasis = await admin("POST", "/admin/approvals/release", { productId: PRODUCT, departureId: OWNER_TEST, confirmRelease: "yes" });
-    expect(noBasis.status).toBe(409);
-    expect(noBasis.text).toContain("no owner risk acceptance");
-    expect((await checkout(OWNER_TEST)).json.code).toBe("NOT_RELEASED_FOR_SALE");
-
-    const approvalId = db.query<Json>(`SELECT id FROM owner_approvals`)[0].id as string;
-    const riskForm = { acceptedBy: "Graham Chuter", acceptanceDate: "2026-10-31", missingItems: "Written rate confirmation", ownerStatement: "Long-standing supplier; terms agreed by phone." };
-    expect((await admin("POST", `/admin/approvals/${approvalId}/risk-acceptance`, riskForm)).status).toBe(400);
-    expect((await admin("POST", `/admin/approvals/${approvalId}/risk-acceptance`, { ...riskForm, ownerAccepts: "yes" })).status).toBe(303);
-    const withRisk = await admin("GET", "/admin/approvals");
-    expect(withRisk.text).toContain(RISK_ACCEPTED_LABEL);
-    expect(withRisk.text).not.toMatch(/independently verified|documents verified/i);
+    expect(page.text).toContain("Commercial confirmation (supplier basis)");
+    expect(page.text).toContain(SUPPLIER_BASIS_STATEMENT);
+    expect(page.text).toContain("None recorded. No supplier document has been inspected in this system.");
+    expect(page.text).toContain(`Not covered by this approval. ${NOT_LEGAL_CLEARANCE}`);
+    expect(page.text).toContain("Legal/safety launch gates not cleared");
+    expect(page.text).not.toMatch(/documents verified|risk acceptance/i);
+    expect(db.query<Json>(`SELECT supplier_basis_source FROM owner_approvals`)).toEqual([{ supplier_basis_source: "with_approval" }]);
 
     expect((await admin("POST", "/admin/approvals/release", { productId: PRODUCT, departureId: OWNER_TEST, confirmRelease: "yes" })).status).toBe(303);
     expect((await checkout(OWNER_TEST)).status).toBe(200);
@@ -454,7 +468,7 @@ describe("admin owner-approval pages (Cloudflare Access)", () => {
   });
 
   it("fingerprints an uploaded copy without storing it, and revokes with a confirmed reason", async () => {
-    const id = await approve([OWNER_TEST], {}, { basis: "none" });
+    const id = await approve([OWNER_TEST]);
     const form = new FormData();
     form.append("file", new File(["From: supplier\r\n\r\nAgreed."], "agreement.eml", { type: "message/rfc822" }));
     form.append("storageNote", "Mac private folder");
@@ -472,6 +486,45 @@ describe("admin owner-approval pages (Cloudflare Access)", () => {
     expect((await admin("POST", `/admin/approvals/${id}/revoke`, { reason: "test" })).status).toBe(400);
     expect((await admin("POST", `/admin/approvals/${id}/revoke`, { reason: "test", confirmRevoke: "yes" })).status).toBe(303);
     expect(db.query<Json>(`SELECT status FROM owner_approvals WHERE id = ?`, id)[0].status).toBe("revoked");
+  });
+
+  it("launch gates page: legal gates shown as not covered by the approval, owner sign-off and withdraw only", async () => {
+    await approve([OWNER_TEST]);
+    const page = await admin("GET", "/admin/approvals/launch-gates");
+    expect(page.status).toBe(200);
+    expect(page.text).toContain(NOT_LEGAL_CLEARANCE);
+    for (const g of LAUNCH_GATES) expect(page.text).toContain(g.title);
+    expect(page.text).toContain("No sign-offs yet. Every gate is open.");
+    expect((await worker.fetch(new Request(`${API}/admin/approvals/launch-gates`), env)).status).toBe(403);
+    const form = { outcome: "cleared", summary: "Accountant confirmed TOMS treatment (ref in Drive).", signedBy: "Graham Chuter", signoffDate: "2026-10-31" };
+    expect((await admin("POST", "/admin/approvals/launch-gates/vat_toms/sign-off", form)).status).toBe(400);
+    expect((await admin("POST", "/admin/approvals/launch-gates/vat_toms/sign-off", { ...form, ownerConfirms: "yes" }, { origin: "https://evil.example" })).status).toBe(403);
+    expect((await admin("POST", "/admin/approvals/launch-gates/waf_rate_limit/sign-off", { ...form, ownerConfirms: "yes" })).status).toBe(400);
+    const ok = await admin("POST", "/admin/approvals/launch-gates/vat_toms/sign-off", { ...form, ownerConfirms: "yes" });
+    expect(ok.status).toBe(303);
+    expect(ok.location).toContain("notice=gate_signed");
+    const id = db.query<Json>(`SELECT id, source, recorded_by FROM launch_gate_signoffs`)[0];
+    expect(id).toMatchObject({ source: "access", recorded_by: ACTOR });
+    const approvals = await admin("GET", "/admin/approvals");
+    expect(approvals.text).toContain("Supplier insurance");
+    expect(approvals.text).not.toMatch(/VAT[^<]*\(open\)/);
+    expect((await admin("POST", `/admin/approvals/launch-gates/signoffs/${id.id}/withdraw`, { reason: "x" })).status).toBe(400);
+    expect((await admin("POST", `/admin/approvals/launch-gates/signoffs/${id.id}/withdraw`, { reason: "x", confirmWithdraw: "yes" })).status).toBe(303);
+    expect(db.query<Json>(`SELECT status FROM launch_gate_signoffs`)[0].status).toBe("withdrawn");
+  });
+
+  it("an approval from before 0015 shows MISSING and a confirm-once form that records the statement", async () => {
+    const id = legacyDatabase([OWNER_TEST]);
+    const page = await admin("GET", "/admin/approvals");
+    expect(page.text).toContain("MISSING: this approval was recorded before the supplier basis statement existed");
+    expect(page.text).toContain(`/admin/approvals/${id}/supplier-basis`);
+    expect((await admin("POST", `/admin/approvals/${id}/supplier-basis`, { ownerName: "Graham Chuter" })).status).toBe(400);
+    expect((await admin("POST", `/admin/approvals/${id}/supplier-basis`, { ownerName: "Graham Chuter", ownerConfirms: "yes" })).status).toBe(303);
+    const after = await admin("GET", "/admin/approvals");
+    expect(after.text).toContain("added to this approval");
+    expect(after.text).not.toContain(`/admin/approvals/${id}/supplier-basis`);
+    expect((await admin("POST", `/admin/approvals/${id}/supplier-basis`, { ownerName: "Graham Chuter", ownerConfirms: "yes" })).status).toBe(409);
+    expect((await checkout(OWNER_TEST)).json.code).toBe("NOT_RELEASED_FOR_SALE");
   });
 
   it("email test: Access only, refuses sink delivery, sends one message to info@wowatour.com only, then waits 10 minutes", async () => {
@@ -514,81 +567,175 @@ describe("admin owner-approval pages (Cloudflare Access)", () => {
   });
 });
 
-describe("supplier basis for a release: inspected document OR owner risk acceptance (migration 0014)", () => {
-  it("refuses a release without a basis, in the database and in the Worker", async () => {
-    const id = await approve([OWNER_TEST], {}, { basis: "none" });
-    expect(() =>
-      db.sqlite.exec(`INSERT INTO departure_sale_releases (product_id, departure_id, status, approval_id, changed_by, changed_at) VALUES ('${PRODUCT}', '${OWNER_TEST}', 'released', '${id}', 'x', 'x')`),
-    ).toThrow(/supplier document or an owner risk acceptance/);
-    const r = await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test");
-    expect(r).toEqual({ ok: false, status: 409, message: SUPPLIER_BASIS_MISSING });
-    expect((await checkout(OWNER_TEST)).json.code).toBe("NOT_RELEASED_FOR_SALE");
-    expect(audit().map((a) => a.action)).not.toContain("departure_released");
-  });
-
-  it("accepts an inspected attachment as the basis; an uninspected one is not enough", async () => {
-    const id = await approve([OWNER_TEST], {}, { basis: "none" });
-    const added = await addApprovalAttachment(env, id, { fileName: "terms.pdf", sha256: "d".repeat(64), sizeBytes: 5, storageNote: "Mac" }, ACTOR, "test");
-    expect((await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test")).ok).toBe(false);
-    await markAttachmentInspected(env, added.ok ? added.id : "", "read", ACTOR, "test");
+describe("combined owner approval: one owner step records the supplier basis (migration 0015)", () => {
+  it("records the exact statement with the approval, and that satisfies the supplier basis for a release", async () => {
+    const id = await approve([OWNER_TEST]);
+    expect(db.query<Json>(`SELECT supplier_basis, supplier_basis_confirmed_by, supplier_basis_source FROM owner_approvals`)[0]).toEqual({
+      supplier_basis: SUPPLIER_BASIS_STATEMENT,
+      supplier_basis_confirmed_by: "Graham Chuter",
+      supplier_basis_source: "with_approval",
+    });
+    expect(SUPPLIER_BASIS_STATEMENT).toBe(
+      "Owner confirms supplier availability, guide arrangements and commercial terms from correspondence retained externally. Supporting supplier insurance/licensing documents have not been independently inspected unless separately recorded.",
+    );
+    expect(cli.SUPPLIER_BASIS_STATEMENT).toBe(SUPPLIER_BASIS_STATEMENT);
+    expect(await supplierBasis(env, id)).toMatchObject({ kind: "owner_confirmed", confirmedBy: "Graham Chuter", inspectedFiles: 0 });
+    expect(audit().filter((a) => a.action === "approval_created")[0].detail).toContain("supplier basis statement confirmed");
     expect((await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test")).ok).toBe(true);
     expect((await checkout(OWNER_TEST)).status).toBe(200);
   });
 
-  it("keeps risk acceptances labelled and append-only: withdraw once, never delete, never edit", async () => {
-    const id = await approve([OWNER_TEST], {}, { basis: "none" });
-    const ra = await acceptRisk(id);
-    const row = db.query<Json>(`SELECT * FROM owner_risk_acceptances`)[0];
-    expect(row).toMatchObject({ id: ra, approval_id: id, label: RISK_ACCEPTED_LABEL, accepted_by: "Graham Chuter", recorded_by: ACTOR, source: "test", status: "active" });
-    expect(() => db.sqlite.exec(`DELETE FROM owner_risk_acceptances`)).toThrow(/never deleted/);
-    expect(() => db.sqlite.exec(`UPDATE owner_risk_acceptances SET missing_items = 'none'`)).toThrow(/only be withdrawn/);
+  it("refuses an approval without the statement or with other wording, and never edits it afterwards", async () => {
+    const id = await approve([OWNER_TEST]);
+    const insert = (basisCols: string, basisVals: string) =>
+      db.sqlite.exec(
+        `INSERT INTO owner_approvals (id, product_id, supplier_id, supplier_name, owner_name, approval_date, label, terms_id, seats_per_departure, max_vehicles, vehicle_types_json, owner_statement, created_by, created_at${basisCols})
+         VALUES ('Y', '${PRODUCT}', 's', 's', 'o', '2026-10-31', '${OWNER_CONFIRMED_LABEL}', 'test-supplier:v1', 10, 1, '[]', 'x', 'x', 'x'${basisVals})`,
+      );
+    expect(() => insert("", "")).toThrow(/must record the supplier basis statement/);
+    const cols = ", supplier_basis, supplier_basis_confirmed_by, supplier_basis_confirmed_at, supplier_basis_source";
+    expect(() => insert(cols, ", 'Supplier documents verified', 'o', 'x', 'with_approval'")).toThrow(/CHECK constraint/);
+    expect(() => insert(cols, `, '${SUPPLIER_BASIS_STATEMENT}', 'o', 'x', 'added_to_existing_approval'`)).toThrow(/must record the supplier basis statement/);
+    expect(() => db.sqlite.exec(`UPDATE owner_approvals SET supplier_basis = NULL WHERE id = '${id}'`)).toThrow(/only be revoked, or given the supplier basis statement once/);
+    expect(() => db.sqlite.exec(`UPDATE owner_approvals SET supplier_basis_confirmed_by = 'someone else' WHERE id = '${id}'`)).toThrow(/only be revoked/);
+    expect((await confirmSupplierBasis(env, id, { ownerName: "Graham Chuter", ownerConfirms: true }, ACTOR)).ok).toBe(false);
+    expect((await createOwnerApproval(env, { productId: PRODUCT, ownerConfirms: false } as never, ACTOR, "test")).ok).toBe(false);
+  });
+
+  it("never records a supplier document as inspected unless an inspection is recorded", async () => {
+    const id = await approve([OWNER_TEST]);
+    expect(db.query(`SELECT * FROM owner_approval_attachments`)).toHaveLength(0);
+    const added = await addApprovalAttachment(env, id, { fileName: "insurance.pdf", sha256: "f".repeat(64), sizeBytes: 5, storageNote: "Mac" }, ACTOR, "test");
+    expect(db.query<Json>(`SELECT inspected_at, inspected_by FROM owner_approval_attachments`)).toEqual([{ inspected_at: null, inspected_by: null }]);
+    expect(await supplierBasis(env, id)).toMatchObject({ kind: "owner_confirmed", inspectedFiles: 0 });
+    await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test");
+    expect(db.query<Json>(`SELECT COUNT(*) AS n FROM owner_approval_attachments WHERE inspected_at IS NOT NULL`)[0].n).toBe(0);
+    await markAttachmentInspected(env, added.ok ? added.id : "", "read the insurance certificate", ACTOR, "test");
+    expect(await supplierBasis(env, id)).toMatchObject({ kind: "owner_confirmed", inspectedFiles: 1 });
+  });
+
+  it("does not clear the legal and safety launch gates: they stay open until their own owner sign-off", async () => {
+    await approve(APTERA_DEPARTURES_2027.map((d) => d.id));
+    await releaseDepartureForSale(env, PRODUCT, "APT-2027-05-06", ACTOR, "test");
+    const states = await launchGateStates(env);
+    expect(states.map((s) => [s.gate.key, s.gate.kind, s.signoff])).toEqual([
+      ["supplier_due_diligence", "legal_safety", null],
+      ["vat_toms", "legal_safety", null],
+      ["operating_licensing_liability", "legal_safety", null],
+      ["waf_rate_limit", "technical", null],
+      ["production_email_received", "technical", null],
+    ]);
+    expect(db.query(`SELECT * FROM launch_gate_signoffs`)).toHaveLength(0);
+    expect([...cli.LEGAL_GATES, ...cli.ATTESTATION_GATES]).toEqual(LAUNCH_GATES.map((g) => g.key));
+  });
+
+  it("keeps launch gate sign-offs append-only: technical gates only attested, withdraw once, never delete or edit", async () => {
+    expect((await recordGateSignoff(env, { ...gateInput("vat_toms", "cleared"), ownerConfirms: false }, ACTOR, "test")).ok).toBe(false);
+    expect((await recordGateSignoff(env, gateInput("vat_toms", "attested"), ACTOR, "test")).ok).toBe(false);
+    expect((await recordGateSignoff(env, gateInput("waf_rate_limit", "cleared"), ACTOR, "test")).ok).toBe(false);
+    expect((await recordGateSignoff(env, gateInput("no_such_gate", "cleared"), ACTOR, "test")).ok).toBe(false);
+    expect((await recordGateSignoff(env, { ...gateInput("vat_toms", "cleared"), signoffDate: "31/10/2026" }, ACTOR, "test")).ok).toBe(false);
+    const vat = await recordGateSignoff(env, gateInput("vat_toms", "owner_accepts_risk"), ACTOR, "test");
+    const waf = await recordGateSignoff(env, gateInput("waf_rate_limit", "attested"), ACTOR, "test");
+    expect(vat.ok && waf.ok).toBe(true);
+    const states = Object.fromEntries((await launchGateStates(env)).map((s) => [s.gate.key, s.signoff?.outcome ?? null]));
+    expect(states).toMatchObject({ vat_toms: "owner_accepts_risk", waf_rate_limit: "attested", operating_licensing_liability: null });
+    expect(() => db.sqlite.exec(`DELETE FROM launch_gate_signoffs`)).toThrow(/never deleted/);
+    expect(() => db.sqlite.exec(`UPDATE launch_gate_signoffs SET outcome = 'cleared'`)).toThrow(/only be withdrawn/);
     expect(() =>
       db.sqlite.exec(
-        `INSERT INTO owner_risk_acceptances (id, approval_id, product_id, risk, label, missing_items, owner_statement, accepted_by, acceptance_date, recorded_by, source, recorded_at)
-         VALUES ('RA-x', '${id}', '${PRODUCT}', 'supplier_documents', 'Supplier documents verified', 'x', 'x', 'x', '2026-10-31', 'x', 'test', 'x')`,
+        `INSERT INTO launch_gate_signoffs (id, gate, outcome, summary, signed_by, signoff_date, recorded_by, source, recorded_at) VALUES ('LG-x', 'production_email_received', 'cleared', 'x', 'x', '2026-10-31', 'x', 'test', 'x')`,
       ),
     ).toThrow(/CHECK constraint/);
-    expect((await recordRiskAcceptance(env, { approvalId: id, acceptedBy: "G", acceptanceDate: "2026-10-31", missingItems: "x", ownerStatement: "x", ownerAccepts: false }, ACTOR, "test")).ok).toBe(false);
-    expect((await withdrawRiskAcceptance(env, ra, "", ACTOR, "test")).ok).toBe(false);
-    expect((await withdrawRiskAcceptance(env, ra, "documents received", ACTOR, "test")).ok).toBe(true);
-    expect((await withdrawRiskAcceptance(env, ra, "again", ACTOR, "test")).ok).toBe(false);
-    expect(() => db.sqlite.exec(`UPDATE owner_risk_acceptances SET status = 'active', withdrawn_by = NULL`)).toThrow(/only be withdrawn/);
-    await revokeOwnerApproval(env, id, "revoked", ACTOR, "test");
-    expect((await recordRiskAcceptance(env, { approvalId: id, acceptedBy: "G", acceptanceDate: "2026-10-31", missingItems: "x", ownerStatement: "x", ownerAccepts: true }, ACTOR, "test")).ok).toBe(false);
+    const vatId = vat.ok ? vat.id : "";
+    expect((await withdrawGateSignoff(env, vatId, "", ACTOR)).ok).toBe(false);
+    expect((await withdrawGateSignoff(env, vatId, "adviser said otherwise", ACTOR)).ok).toBe(true);
+    expect((await withdrawGateSignoff(env, vatId, "again", ACTOR)).ok).toBe(false);
+    expect(() => db.sqlite.exec(`UPDATE launch_gate_signoffs SET status = 'active', withdrawn_by = NULL WHERE id = '${vatId}'`)).toThrow(/only be withdrawn/);
+    expect((await launchGateStates(env)).find((s) => s.gate.key === "vat_toms")!.signoff).toBeNull();
+  });
+
+  it("still needs a release per date, and a revoke takes every date off sale", async () => {
+    const id = await approve([OWNER_TEST, "APT-2027-05-06"]);
+    expect((await checkout(OWNER_TEST)).json.code).toBe("NOT_RELEASED_FOR_SALE");
+    expect((await availabilityOf("APT-2027-05-06")).blockCode).toBe("NOT_RELEASED_FOR_SALE");
+    expect(db.query(`SELECT * FROM departure_sale_releases`)).toHaveLength(0);
+    await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test");
+    expect((await checkout(OWNER_TEST)).status).toBe(200);
+    expect((await ownerLaunchState(env, PRODUCT, "APT-2027-05-06")).released).toBe(false);
+    expect((await revokeOwnerApproval(env, id, "supplier withdrew", ACTOR, "test")).ok).toBe(true);
+    expect((await checkout(OWNER_TEST)).json.code).toBe("NOT_OWNER_APPROVED");
+    expect(await ownerLaunchState(env, PRODUCT, OWNER_TEST)).toEqual({ grant: null, released: false });
+    expect(db.query<Json>(`SELECT status FROM departure_sale_releases`)).toEqual([{ status: "withdrawn" }]);
+    expect((await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test")).ok).toBe(false);
+    expect(db.query<Json>(`SELECT supplier_basis FROM owner_approvals`)[0].supplier_basis).toBe(SUPPLIER_BASIS_STATEMENT);
+  });
+
+  it("an approval from before 0015 needs the statement once; old risk acceptances are kept but no longer count", async () => {
+    const id = legacyDatabase([OWNER_TEST]);
+    expect(db.query<Json>(`SELECT id, status FROM retired_owner_risk_acceptances`)).toEqual([{ id: "RA-old", status: "active" }]);
+    expect(db.query(`SELECT name FROM sqlite_master WHERE name = 'owner_risk_acceptances'`)).toHaveLength(0);
+    expect(() => db.sqlite.exec(`UPDATE retired_owner_risk_acceptances SET status = 'withdrawn'`)).toThrow(/retired/);
     expect(() =>
       db.sqlite.exec(
-        `INSERT INTO owner_risk_acceptances (id, approval_id, product_id, risk, label, missing_items, owner_statement, accepted_by, acceptance_date, recorded_by, source, recorded_at)
-         VALUES ('RA-y', '${id}', '${PRODUCT}', 'supplier_documents', '${RISK_ACCEPTED_LABEL}', 'x', 'x', 'x', '2026-10-31', 'x', 'test', 'x')`,
+        `INSERT INTO retired_owner_risk_acceptances (id, approval_id, product_id, risk, label, missing_items, owner_statement, accepted_by, acceptance_date, recorded_by, source, recorded_at)
+         VALUES ('RA-new', '${id}', '${PRODUCT}', 'supplier_documents', '${OLD_RISK_LABEL}', 'x', 'x', 'x', '2026-10-31', 'x', 'test', 'x')`,
       ),
-    ).toThrow(/active owner approval/);
+    ).toThrow(/retired/);
+    expect(await supplierBasis(env, id)).toEqual({ kind: "missing" });
+    expect(await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test")).toEqual({ ok: false, status: 409, message: SUPPLIER_BASIS_MISSING });
+    expect(() =>
+      db.sqlite.exec(`INSERT INTO departure_sale_releases (product_id, departure_id, status, approval_id, changed_by, changed_at) VALUES ('${PRODUCT}', '${OWNER_TEST}', 'released', '${id}', 'x', 'x')`),
+    ).toThrow(/supplier basis statement on the approval or an inspected supplier document/);
+
+    expect((await confirmSupplierBasis(env, id, { ownerName: "Graham Chuter", ownerConfirms: false }, ACTOR)).ok).toBe(false);
+    expect((await confirmSupplierBasis(env, id, { ownerName: "", ownerConfirms: true }, ACTOR)).ok).toBe(false);
+    expect((await confirmSupplierBasis(env, id, { ownerName: "Graham Chuter", ownerConfirms: true }, ACTOR)).ok).toBe(true);
+    expect(db.query<Json>(`SELECT supplier_basis, supplier_basis_confirmed_by, supplier_basis_source FROM owner_approvals`)[0]).toEqual({
+      supplier_basis: SUPPLIER_BASIS_STATEMENT,
+      supplier_basis_confirmed_by: `Graham Chuter (recorded by ${ACTOR})`,
+      supplier_basis_source: "added_to_existing_approval",
+    });
+    expect((await confirmSupplierBasis(env, id, { ownerName: "Graham Chuter", ownerConfirms: true }, ACTOR)).ok).toBe(false);
+    expect(() => db.sqlite.exec(`UPDATE owner_approvals SET supplier_basis_confirmed_at = 'x' WHERE id = '${id}'`)).toThrow(/only be revoked/);
+    expect(await ownerLaunchState(env, PRODUCT, OWNER_TEST)).toMatchObject({ released: false });
+    expect((await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test")).ok).toBe(true);
+    expect((await checkout(OWNER_TEST)).status).toBe(200);
   });
 
-  it("withdrawing the only basis takes its released dates off sale; an inspected document keeps them on", async () => {
-    const id = await approve([OWNER_TEST], {}, { basis: "none" });
-    const ra = await acceptRisk(id);
-    await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test");
-    expect((await checkout(OWNER_TEST)).status).toBe(200);
-    await withdrawRiskAcceptance(env, ra, "changed my mind", ACTOR, "test");
-    expect((await checkout(OWNER_TEST)).json.code).toBe("NOT_RELEASED_FOR_SALE");
-    expect(db.query<Json>(`SELECT status, reason FROM departure_sale_releases`)[0]).toEqual({ status: "withdrawn", reason: "risk acceptance withdrawn: changed my mind" });
-    expect(audit().filter((a) => a.action === "departure_withdrawn").map((a) => a.detail)).toEqual(["owner risk acceptance withdrawn"]);
-
-    const ra2 = await acceptRisk(id);
-    const added = await addApprovalAttachment(env, id, { fileName: "terms.pdf", sha256: "e".repeat(64), sizeBytes: 5, storageNote: "Mac" }, ACTOR, "test");
+  it("an older approval with an inspected attachment can be released; an uninspected one is not enough", async () => {
+    const id = legacyDatabase([OWNER_TEST]);
+    const added = await addApprovalAttachment(env, id, { fileName: "terms.pdf", sha256: "d".repeat(64), sizeBytes: 5, storageNote: "Mac" }, ACTOR, "test");
+    expect((await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test")).ok).toBe(false);
     await markAttachmentInspected(env, added.ok ? added.id : "", "read", ACTOR, "test");
-    await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test");
-    await withdrawRiskAcceptance(env, ra2, "document now inspected", ACTOR, "test");
-    expect((await checkout(OWNER_TEST)).status).toBe(200);
+    expect(await supplierBasis(env, id)).toEqual({ kind: "inspected", inspectedFiles: 1 });
+    expect((await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test")).ok).toBe(true);
   });
 
-  it("generates risk-withdraw SQL that also takes unsupported releases off sale", async () => {
-    const id = await approve([OWNER_TEST], {}, { basis: "none" });
-    db.sqlite.exec(riskAcceptSql({ approval: id, owner: "Graham Chuter", date: "2026-10-31", missing: "terms", statement: "ok", by: "x", at: "2026-10-31T08:00:00.000Z", id: "RA-sql-1" }));
-    await releaseDepartureForSale(env, PRODUCT, OWNER_TEST, ACTOR, "test");
-    db.sqlite.exec(riskWithdrawSql({ acceptance: "RA-sql-1", reason: "test", by: "x", at: "2026-10-31T09:00:00.000Z" }));
-    expect(db.query<Json>(`SELECT status FROM owner_risk_acceptances`)[0].status).toBe("withdrawn");
+  it("generates confirm-basis and launch-gate SQL that obeys the same rules", async () => {
+    const id = legacyDatabase([OWNER_TEST]);
+    db.sqlite.exec(releaseSql({ product: PRODUCT, departure: OWNER_TEST, by: "x", at: "2026-10-31T08:00:00.000Z" }));
     expect((await ownerLaunchState(env, PRODUCT, OWNER_TEST)).released).toBe(false);
-    expect(() => riskAcceptSql({ approval: id, owner: "G", date: "31/10/2026", missing: "x", statement: "x", by: "x", at: "t" })).toThrow(/YYYY-MM-DD/);
+    const confirm = confirmBasisSql({ approval: id, owner: "Graham Chuter (owner brief 2026-10-31 08:54 UTC)", by: "release agent", at: "2026-10-31T09:00:00.000Z" });
+    db.sqlite.exec(confirm);
+    db.sqlite.exec(confirm);
+    expect(db.query<Json>(`SELECT supplier_basis_source, supplier_basis_confirmed_at FROM owner_approvals`)).toEqual([
+      { supplier_basis_source: "added_to_existing_approval", supplier_basis_confirmed_at: "2026-10-31T09:00:00.000Z" },
+    ]);
+    expect((await ownerLaunchState(env, PRODUCT, OWNER_TEST)).released).toBe(false);
+    db.sqlite.exec(releaseSql({ product: PRODUCT, departure: OWNER_TEST, by: "x", at: "2026-10-31T09:10:00.000Z" }));
+    expect((await ownerLaunchState(env, PRODUCT, OWNER_TEST)).released).toBe(true);
+
+    const signoff = gateSignoffSql({ gate: "production_email_received", outcome: "attested", summary: "EMAILTEST-x received", owner: "Graham Chuter", date: "2026-11-01", by: "x", at: "t1", id: "LG-sql-1" });
+    db.sqlite.exec(signoff);
+    db.sqlite.exec(signoff);
+    expect(db.query<Json>(`SELECT gate, outcome, status, source FROM launch_gate_signoffs`)).toEqual([{ gate: "production_email_received", outcome: "attested", status: "active", source: "seed_sql" }]);
+    db.sqlite.exec(gateWithdrawSql({ signoff: "LG-sql-1", reason: "wrong", by: "x", at: "t2" }));
+    expect(db.query<Json>(`SELECT status FROM launch_gate_signoffs`)[0].status).toBe("withdrawn");
+    expect(() => gateSignoffSql({ gate: "vat_toms", outcome: "attested", summary: "x", owner: "G", date: "2026-11-01", by: "x", at: "t" })).toThrow(/outcome/);
+    expect(() => gateSignoffSql({ gate: "waf_rate_limit", outcome: "cleared", summary: "x", owner: "G", date: "2026-11-01", by: "x", at: "t" })).toThrow(/outcome/);
+    expect(() => gateSignoffSql({ gate: "vat_toms", outcome: "cleared", summary: "x", owner: "G", date: "31/10/2026", by: "x", at: "t" })).toThrow(/YYYY-MM-DD/);
+    expect(() => gateSignoffSql({ gate: "nope", outcome: "cleared", summary: "x", owner: "G", date: "2026-11-01", by: "x", at: "t" })).toThrow(/--gate/);
   });
 });
 
@@ -646,7 +793,17 @@ describe("seed SQL (scripts/owner-approval.mjs)", () => {
     db.sqlite.exec(sql);
     const approval = db.query<Json>(`SELECT * FROM owner_approvals`);
     expect(approval).toHaveLength(1);
-    expect(approval[0]).toMatchObject({ label: OWNER_CONFIRMED_LABEL, owner_name: "Graham Chuter", approval_date: "2026-10-31", status: "active", seats_per_departure: 10 });
+    expect(approval[0]).toMatchObject({
+      label: OWNER_CONFIRMED_LABEL,
+      owner_name: "Graham Chuter",
+      approval_date: "2026-10-31",
+      status: "active",
+      seats_per_departure: 10,
+      supplier_basis: SUPPLIER_BASIS_STATEMENT,
+      supplier_basis_confirmed_by: "Graham Chuter",
+      supplier_basis_source: "with_approval",
+    });
+    expect(db.query(`SELECT * FROM launch_gate_signoffs`)).toHaveLength(0);
     expect(db.query(`SELECT * FROM owner_approval_departures`)).toHaveLength(16);
     expect(db.query(`SELECT * FROM departure_sale_releases`)).toHaveLength(0);
     expect(JSON.parse(db.query<Json>(`SELECT rates_json FROM supplier_terms`)[0].rates_json)).toEqual({
@@ -663,12 +820,7 @@ describe("seed SQL (scripts/owner-approval.mjs)", () => {
 
   it("generates release, revoke and attachment SQL that obeys the same rules", async () => {
     db.sqlite.exec(seedSql(config, ratesFromEconomics(economics), { by: "x", at: "2026-10-31T08:00:00.000Z" }));
-    db.sqlite.exec(releaseSql({ product: PRODUCT, departure: "APT-2027-05-06", by: "x", at: "2026-10-31T08:30:00.000Z" }));
     expect((await ownerLaunchState(env, PRODUCT, "APT-2027-05-06")).released).toBe(false);
-    const risk = riskAcceptSql({ approval: "OA-APTERA-2027-V1", owner: "Graham Chuter", date: "2026-10-31", missing: "written terms", statement: "owner accepts", by: "x", at: "2026-10-31T08:45:00.000Z" });
-    db.sqlite.exec(risk);
-    db.sqlite.exec(risk);
-    expect(db.query<Json>(`SELECT label, status FROM owner_risk_acceptances`)).toEqual([{ label: RISK_ACCEPTED_LABEL, status: "active" }]);
     db.sqlite.exec(releaseSql({ product: PRODUCT, departure: "APT-2027-05-06", by: "x", at: "2026-10-31T09:00:00.000Z" }));
     expect((await ownerLaunchState(env, PRODUCT, "APT-2027-05-06")).released).toBe(true);
     db.sqlite.exec(releaseSql({ product: PRODUCT, departure: OWNER_TEST, by: "x", at: "2026-10-31T09:00:00.000Z" }));
