@@ -18,7 +18,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p workers/bookings/tsconfig.json",
     "bookings:dev": "wrangler dev --config workers/bookings/wrangler.jsonc --port 8788",
     "staging:deploy": "bash scripts/staging-deploy.sh",
-    "approval": "node scripts/owner-approval.mjs"
+    "approval": "node scripts/owner-approval.mjs",
+    "preflight": "node scripts/production-preflight.mjs"
   },
   "engines": {
     "node": ">=20"
