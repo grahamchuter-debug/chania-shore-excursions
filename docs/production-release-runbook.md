@@ -535,3 +535,83 @@ before taking live payments.
    released. Check `calculated_statement_descriptor` on the charge.
 4. If any step fails: `BOOKINGS_ENABLED=false`, redeploy the Worker, refund manually from the Stripe
    Dashboard if needed, and roll back the site (section 8, rollback).
+
+## 13. Release checklist
+
+Owner-run, in order, on an approved release day. Nothing here has been run against production.
+Full commands in the sections given in brackets.
+Record every version id, bookmark and time in a private release log.
+
+### 13.0 Before the day
+- [ ] Legal/tax answers recorded (data-retention policy §9): seller entity, VAT scheme and Greek VAT exposure,
+      Greek licensing route (Greek agent or contracting through a licensed Greek agency), licensed guide,
+      insurance, package-travel position, myDATA.
+- [ ] Staging email found in `info@wowatour.com` with SPF/DKIM/DMARC PASS (§5.1).
+- [ ] Statement descriptor changed and checked (§4.3), or the production suffix stays unset.
+- [ ] Feature branch reviewed, merged to `main` and pushed by the owner.
+
+### 13.1 Database (§3, §1.3)
+- [ ] `wrangler d1 create chania-bookings`; id copied into `wrangler.production.jsonc`.
+- [ ] Migrations 0001–0013 applied; 13 rows in `d1_migrations`; tables empty.
+- [ ] Time Travel bookmark recorded.
+- [ ] Owner approval seeded from private config (`npm run approval -- seed ...`, then `wrangler d1 execute --file`);
+      one active approval `OA-APTERA-2027-V1`, **0 releases**.
+
+### 13.2 Worker secrets and flags (§2)
+- [ ] Secrets: `STRIPE_SECRET_KEY` (restricted live), `STRIPE_WEBHOOK_SECRET`, `LIVE_PAYMENTS_UNLOCK`,
+      `RATE_LIMIT_SALT`, `TURNSTILE_SECRET_KEY`, `OPERATOR_TOKEN` (random, unused in live),
+      `PASSENGER_DATA_ENCRYPTION_KEY`, `SUPPLIER_COSTS_JSON`. Never `OPERATOR_TEST_TOKEN`.
+- [ ] First deploy with `PAYMENTS_MODE=off`, `BOOKINGS_ENABLED=false`; `/health` answers; version id recorded.
+- [ ] Live switch later (§8 step 8): `LIVE_PAYMENTS_CODE_ENABLED = true` on `main`, `PAYMENTS_MODE=live`,
+      `BOOKINGS_ENABLED=true`, `EMAIL_DELIVERY=cloudflare`, `EMAIL_SENDING_ENABLED=true`, `TURNSTILE_MODE=enforce`.
+
+### 13.3 Stripe (§4)
+- [ ] Restricted live key: Checkout Sessions **write**, Refunds **write**, nothing else (rehearse with `rk_test_`).
+- [ ] Webhook `https://bookings.chaniashoreexcursions.com/api/stripe/webhook`, events exactly:
+      `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
+      `checkout.session.expired`, `payment_intent.payment_failed`, `charge.refunded`, `refund.updated`.
+- [ ] Dashboard test event → 200; wrong secret → 400.
+
+### 13.4 Access and operator controls (§6)
+- [ ] Access application on `bookings.chaniashoreexcursions.com/admin*`, admin emails only; team domain and AUD in vars;
+      `ADMIN_ALLOWED_EMAILS` set.
+- [ ] `/admin` without Access → 403/redirect; with Access → loads; `/admin/approvals` shows the approval card with the
+      label "Owner confirmed — supplier correspondence retained externally".
+- [ ] Operator API refused in live mode (expected).
+
+### 13.5 Abuse protection and Turnstile (§6.1, §9)
+- [ ] WAF rate-limiting rule on the checkout path only (never the webhook).
+- [ ] Turnstile widget for apex + www (Managed); site key in the build, secret in the Worker, `TURNSTILE_MODE=enforce`.
+
+### 13.6 Email (§5)
+- [ ] Production sends through Cloudflare Email Sending from `bookings@chaniashoreexcursions.com`.
+- [ ] Smoke booking emails (acknowledgement, confirmation, refund) arrive and pass SPF/DKIM/DMARC.
+
+### 13.7 Site (§8 steps 9–10)
+- [ ] Baseline export of the current production deployment (re-check it is still `cd7e88ee`).
+- [ ] Booking-live approval file (exact phrase, ≤ 14 days, Aptera only, production API, `rehearsal: false`).
+- [ ] `safe-deploy.sh` check only passes: diff = FAQ answer + 5 schedule rows + Aptera booking panel + 2 `/book/` routes.
+- [ ] Deploy (`--deploy`, type `deploy booking-live`).
+
+### 13.8 Sale release and first booking (§1.3, §12)
+- [ ] Release the first date in `/admin/approvals` (tick "Open this date for LIVE customer payments").
+- [ ] Owner books 1 seat with own card → acknowledgement → `/admin` → decline as test → refund → email → seat freed.
+- [ ] `calculated_statement_descriptor` on the charge as expected.
+- [ ] Release further dates one at a time.
+
+### 13.9 Backups and monitoring
+- [ ] D1 Time Travel bookmark after the release; optional encrypted `wrangler d1 export` (contains PII).
+- [ ] Cloudflare notification for Worker errors; Stripe webhook failure emails to `info@wowatour.com`.
+- [ ] Watch 48 hours: Worker logs (`ops_alert`), `/admin` alerts, webhook deliveries, email bounces, WAF hits.
+
+### 13.10 Other tours and sites unaffected
+- [ ] Agia Triada and Falassarna remain unpublished (no booking UI, draft pages absent: safe-deploy checks).
+- [ ] Protected ranking pages unchanged (ranking check: 29 pages).
+- [ ] "Register interest" unchanged; no other site, Worker, Stripe setting or DNS record touched.
+
+### 13.11 Rollback (fastest first)
+- `BOOKINGS_ENABLED=false` + Worker redeploy, or withdraw the date in `/admin/approvals`, or revoke the approval.
+- `wrangler rollback <previous version> -c wrangler.production.jsonc`.
+- Pages: Dashboard → Deployments → previous production deployment → Rollback; purge `/book/*` from the edge cache.
+- Stripe: keep the webhook until open sessions expire (36 minutes); refunds manual, per booking.
+- D1 bookmark restore: last resort (rewinds real bookings).
