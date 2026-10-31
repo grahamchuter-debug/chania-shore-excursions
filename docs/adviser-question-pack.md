@@ -53,6 +53,21 @@ this repository; the owner shares them with the adviser directly.
 - The supplier's M.H.T.E. (tourism licence) number and insurance certificate.
 - The guide's Tour Guide Register entry.
 
-When these arrive, the owner records each one at `/admin/approvals` as an inspected attachment (file name,
-SHA-256, size). Until then, no date can be released for sale unless the owner records an explicit risk
-acceptance, which is labelled "Owner accepted the risk — supplier documents not inspected".
+The owner's commercial approval records the supplier basis statement ("Owner confirms supplier availability,
+guide arrangements and commercial terms from correspondence retained externally. Supporting supplier
+insurance/licensing documents have not been independently inspected unless separately recorded."). That is
+the commercial basis for releasing a date. **It is not legal clearance.** When the documents above arrive, the
+owner may record each one at `/admin/approvals` as an inspected attachment (file name, SHA-256, size; marked
+inspected only by the owner, after reading it).
+
+The answers to this pack are recorded as separate launch gate sign-offs at `/admin/approvals/launch-gates`
+(production), and the release preflight fails while one is open:
+
+| Launch gate | Questions | Typical sign-off |
+| --- | --- | --- |
+| `vat_toms`: VAT/TOMS and Greek VAT position | A2, A3, A4, G2 | Accountant's written position |
+| `operating_licensing_liability`: Wow A Tour operating licensing and liability | A1, A5, G1, G3, G5, G6, G7 | Adviser's written position; insurance in place |
+| `supplier_due_diligence`: supplier insurance and licensing inspected | G4, G5 and the supplier documents above | Copies read (inspected attachments) |
+
+Each can be `cleared` or, as an explicit business decision, `owner accepts the risk`; the latter is never shown
+as cleared.

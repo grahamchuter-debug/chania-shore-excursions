@@ -1,8 +1,13 @@
 # Ancient Aptera booking: production preparation and release runbook
 
-Prepared 2026-10-30, updated 2026-10-31 (owner commercial approval replaces the evidence-hash gate; a release
-needs a supplier basis; staging email delivery verified by the owner; production preflight and paste-ready
-configuration added).
+Prepared 2026-10-30, updated 2026-10-31 (owner commercial approval replaces the evidence-hash gate; one
+combined owner approval records the supplier basis, migration 0015; legal and safety diligence tracked as
+separate launch gates; staging email delivered and authenticated (owner-reported); dark production setup and
+three separate owner steps for Stripe live keys, payment activation and public date release).
+
+**Owner commercial approval is not legal clearance.** The approval confirms the commercial basis (supplier
+availability, guide arrangements, terms). Supplier insurance/licensing inspection, VAT/TOMS, and Wow A Tour
+operating licensing and liability are separate launch gates (section 1.5, section 13.0).
 **Release is not authorised.** Nothing in this document has been run against production; every production
 step below is for the owner to run on an approved release day. This repository is public: secrets appear
 here by name only, and supplier names, rates, net costs, margins and correspondence never appear. They live
@@ -13,9 +18,10 @@ in gitignored `config/private/` (this repository), `config/direct-sources/privat
 | Area | State |
 |---|---|
 | Owner-approved (2026-10-30/31) | €169 per occupied seat incl. standard Ancient Aptera admission; minimum 4 paying, maximum 10 incl. children and infants; flexible vehicle up to ten passengers (6-seat minivan or 10-seat Sprinter); reserved licensed guide; 7-day profitability alert; 72-hour run/cancel decision; full refund if we cancel for too few participants; direct bookings only (Viator and GetYourGuide hard-disabled in `workers/bookings/src/channels.ts`) |
-| Commercial approval | Owner approval `OA-APTERA-2027-V1` (owner Graham Chuter, 2026-10-31) for the 16 supplied 2027 dates, recorded with the label **"Owner confirmed — supplier correspondence retained externally"**. Seeded on **staging** only; prepared for production (section 1.3). It is not independently verified: no supplier document has been inspected by the system. **Supplier basis: none recorded** (no inspected document, no owner risk acceptance), so no date can be released yet (section 1.1) |
-| Email | Staging delivery **verified**: the owner confirmed on 2026-10-31 that `EMAILTEST-16597c57` arrived in `info@wowatour.com`. Header authentication (SPF/DKIM/DMARC) not yet reported (optional check). Production delivery is a separate open gate (section 5.3) |
-| Still gated | Supplier basis for the approval (owner decision, section 1.3); per-date **sale release** by the owner (none released, staging or production); live payments (`LIVE_PAYMENTS_CODE_ENABLED = false` + `LIVE_PAYMENTS_UNLOCK`); production resources (D1, Worker, Access, Stripe key and webhook); release authorisation (booking-live approval file) |
+| Commercial approval | Owner approval `OA-APTERA-2027-V1` (owner Graham Chuter, 2026-10-31) for the 16 supplied 2027 dates, labelled **"Owner confirmed — supplier correspondence retained externally"**. It is **one combined approval** that records the supplier basis statement (section 1.1). On staging the statement was added to the existing approval on the owner's instruction of 2026-10-31 08:54 UTC; the production seed includes it from the start (section 1.3). No supplier document has been inspected by the system (`Supplier documents inspected: none recorded`) |
+| Legal and safety diligence | **Separate launch gates, not satisfied by the approval:** supplier insurance/licensing inspection, VAT/TOMS and the Greek VAT position, Wow A Tour operating licensing and liability. All OPEN. Recorded as owner sign-offs in `/admin/approvals/launch-gates` (production D1); preflight FAILs while open from `pre-payments` on (section 1.5) |
+| Email | Staging: **delivered and authenticated** (owner-reported 2026-10-31: `EMAILTEST-16597c57` arrived in `info@wowatour.com`; SPF, DKIM and DMARC authenticated). Production delivery is a separate open gate, owner-run test (section 5.3) |
+| Still gated | Per-date **sale release** by the owner (none released, staging or production); the three owner steps: Stripe live keys, payment activation (`LIVE_PAYMENTS_CODE_ENABLED = false` + `LIVE_PAYMENTS_UNLOCK`), public date release (section 8); production resources (D1, Worker, Access, WAF rule, Turnstile widget); release authorisation (booking-live approval file); the legal and safety launch gates |
 | Production site | Pages production deployment unchanged (`cd7e88ee`, commit `ef52840`). The next `off` build differs from it only by the approved Aptera FAQ answer (visible FAQ and FAQPage JSON-LD) and the five corrected 2027 schedule rows (`docs/schedule-corrections.md`), plus new chunk hashes. The `booking-live` build adds only the Aptera booking panel and the two `/book/ancient-aptera-chania-old-town/` routes (section 10) |
 
 ### 1.1 How a date becomes bookable
@@ -30,11 +36,15 @@ vehicle/guide pool), never in the browser:
 2. **Per-date sale release** (D1 `departure_sale_releases`), a separate, explicit owner step per date. Approved
    but not released: `409 NOT_RELEASED_FOR_SALE`. A release row for a date that no active approval covers is
    refused by the database (trigger), so "released but not approved" cannot exist.
-   A release also needs a **supplier basis** for its approval (migration 0014, enforced by D1 triggers and the
-   Worker): either an attachment marked inspected, or an active owner risk acceptance labelled
-   **"Owner accepted the risk — supplier documents not inspected"**. Without one the release is refused
-   (`409 SUPPLIER_BASIS_MISSING` in `/admin`; the CLI release SQL changes nothing). Withdrawing the only
-   basis withdraws every date released under it.
+   A release also needs a **supplier basis** for its approval (D1 triggers and the Worker). Since migration
+   0015 every approval records it itself, in one owner step, with this exact statement:
+   *"Owner confirms supplier availability, guide arrangements and commercial terms from correspondence
+   retained externally. Supporting supplier insurance/licensing documents have not been independently
+   inspected unless separately recorded."* The database refuses an approval without it and refuses any
+   change to it. An approval recorded before 0015 can be given the statement once (or an attached copy can
+   be marked inspected); until then its releases are refused (`SUPPLIER_BASIS_MISSING`; the CLI release SQL
+   changes nothing). The separate owner risk acceptance of 0014 is retired (rows kept read-only in
+   `retired_owner_risk_acceptances`; it no longer counts).
 3. Bookings enabled (`BOOKINGS_ENABLED=true`, else `503 BOOKINGS_DISABLED`) and a payments mode that creates
    sessions (`PAYMENTS_MODE=off` → no Stripe session; live is refused until the live gate is unlocked).
 4. Capacity: online seats = min(coded capacity, approved seats per departure, seats of the largest approved
@@ -50,8 +60,19 @@ Records are append-only: the audit log (`owner_approval_audit`) cannot be update
 only change once, from active to revoked (who, when, why); terms are versioned, never edited; covered
 departures are fixed; releases are withdrawn, not deleted. Optional attachments store only a SHA-256
 fingerprint, size and file name; the file stays with the owner. An attachment can be marked "inspected"
-once, which is the only state that may be described as checked against a document. Risk acceptances cannot
-be edited or deleted; they can only be withdrawn once (who, when, why).
+once, by an explicit owner action, which is the only state that may be described as checked against a
+document; it is never set automatically, and the approval card shows "Supplier documents inspected: None
+recorded" until then. Launch gate sign-offs (`launch_gate_signoffs`) are append-only and can only be
+withdrawn (who, when, why).
+
+Commercial confirmation versus diligence: the approval (with the statement) is the **commercial**
+confirmation and satisfies the supplier basis for a release. It does **not** cover supplier insurance and
+licensing inspection, VAT/TOMS, or Wow A Tour's operating licensing and liability. Those are separate launch
+gates. Design choice (owner brief 2026-10-31): they are **not** blocked in the database (a release does not
+check them), because they are owner business and legal decisions that the system cannot verify. They are
+shown on every approval card and on `/admin/approvals/launch-gates`, recorded as owner sign-offs (`cleared`
+or `owner accepts the risk`), and the preflight FAILs while one is open at the `pre-payments` and
+`pre-release` stages and WARNs when the owner accepted a risk instead of clearing it.
 
 ### 1.2 Staging (2026-10-31)
 
@@ -66,7 +87,15 @@ be edited or deleted; they can only be withdrawn once (who, when, why).
   `000000db-00000000-00005115-236d04a918bdf2a63f1616f5fa25a2b6`; Worker `409f88bb`. Checked 13/13 with a TEST
   approval: a release without a basis is a no-op (SQL) and refused (trigger); after a risk acceptance 6 seats
   sell and the 7th is refused; the acceptance cannot be edited or deleted; withdrawing it withdraws the release;
-  the real dates stay closed. `OA-APTERA-2027-V1` has **no** supplier basis (owner decision).
+  the real dates stay closed.
+- Migration `0015_combined_owner_approval` applied after bookmark
+  `000000e9-00000002-00005115-c72c3b37b860476f0ee4777ea4179f11` (2026-10-31 09:01 UTC); Worker `5ea165c5`
+  (code `37d9d13`). `OA-APTERA-2027-V1` was given the supplier basis statement once (source
+  `added_to_existing_approval`, "Graham Chuter (owner brief 2026-10-31 08:54 UTC)"); **0 real dates
+  released**. Checked 13/13 with a combined TEST approval: an approval without the statement and any edit of
+  it are refused by D1; the retired risk table refuses new rows; the TEST date stays closed until its own
+  release, then 6 seats sell and the 7th is refused; revoking takes it off sale; no launch gate sign-off is
+  written on staging.
 - Staging has no Access application, so `/admin/approvals` answers 503 there by design; the admin pages are
   covered by Worker tests with a signed Access token, and staging records were written with the SQL generator.
 
@@ -77,10 +106,12 @@ Rates are read from the gitignored `config/private/aptera-economics.json`; the a
 (mode 0600) and contains private rates: review it, never commit or paste it anywhere.
 
 **Prepared (not run against production):** `config/private/sql/production-seed-OA-APTERA-2027-V1.sql`
-(gitignored, mode 0600; SHA-256 in the `.sha256` file next to it). Dry run 2026-10-31 on a fresh local D1
-with migrations 0001–0014: run twice, it leaves 1 active approval (Graham Chuter, 2026-10-31, the label above,
-10 seats, 1 vehicle), 16 dates, 2 audit rows, **0 releases, 0 risk acceptances**; a generated release for
-`APT-2027-05-06` then changed nothing (no supplier basis). Regenerate only if the private config changes:
+(gitignored, mode 0600; SHA-256 `aedf44a9…` in the `.sha256` file next to it). It records the **combined**
+approval: commercial terms, capacity, the 16 dates and the supplier basis statement, in one owner step. Dry run
+2026-10-31 on a fresh local D1 with migrations 0001–0015: run twice, it leaves 1 active approval (Graham
+Chuter, 2026-10-31, the label above, 10 seats, 1 vehicle, supplier basis `with_approval`), 16 dates, 2 audit
+rows, **0 releases, 0 launch gate sign-offs, 0 inspected documents**; a generated release for `APT-2027-05-06`
+then released exactly that date and left the other 15 closed. Regenerate only if the private config changes:
 `npm run approval -- seed --config=config/private/owner-approval-aptera-2027.json --by="Graham Chuter" --out=config/private/sql/production-seed-OA-APTERA-2027-V1.sql`.
 
 ```bash
@@ -91,34 +122,31 @@ npx wrangler d1 time-travel info chania-bookings -c wrangler.production.jsonc   
 npx wrangler d1 execute chania-bookings --remote -c wrangler.production.jsonc \
   --file ../../config/private/sql/production-seed-OA-APTERA-2027-V1.sql
 npx wrangler d1 execute chania-bookings --remote -c wrangler.production.jsonc --command \
-  "SELECT id, owner_name, approval_date, label, status, seats_per_departure, max_vehicles FROM owner_approvals; SELECT COUNT(*) FROM departure_sale_releases"
-# expect one active approval and 0 releases; then: npm run preflight -- --stage=pre-live (section 8)
+  "SELECT id, owner_name, approval_date, status, supplier_basis_source FROM owner_approvals; SELECT COUNT(*) FROM departure_sale_releases"
+# expect one active approval with supplier_basis_source=with_approval and 0 releases; then: npm run preflight -- --stage=dark
 ```
 
 The SQL is idempotent (re-running changes nothing) and writes audit rows with source `seed_sql`. The same
-can be done by hand in `/admin/approvals` (Access): "Record commercial terms", then "Record owner approval".
+can be done by hand in `/admin/approvals` (Access): "Record commercial terms", then "Record owner approval"
+(the form shows the statement; one confirmation box covers the approval and the statement).
 
-**Supplier basis (owner decision, before the first release).** Choose one:
+**Optional: inspected supplier document.** Upload a copy on the approval card and mark it "I have read this
+copy" only after reading it, or run
+`npm run approval -- attach --approval=OA-APTERA-2027-V1 --by="Graham Chuter" --inspected-by="Graham Chuter" <path>`.
+This is the only record that a document was inspected; it is never set automatically and is not needed for a
+release.
 
-- **A. Inspected document (preferred).** Upload the supplier's written confirmation on the approval card in
-  `/admin/approvals`. Mark it "I have read this copy" only after reading it. Alternatively, run
-  `npm run approval -- attach --approval=OA-APTERA-2027-V1 --by="Graham Chuter" --inspected-by="Graham Chuter" <path>`
-  and then execute the printed SQL.
-- **B. Owner risk acceptance (honestly labelled).** Use the "Record owner risk acceptance" form on the
-  approval card. It needs the owner's name, the date, the documents not inspected and the reason, and the
-  box "This is not a document check" must be ticked. The record is labelled
-  "Owner accepted the risk — supplier documents not inspected" in `/admin`, in the audit trail and in the
-  preflight. CLI template (placeholders; fill in and review before running):
+**Legal and safety launch gates (separate owner sign-offs, production D1).** In `/admin/approvals/launch-gates`
+(Access), or with the CLI (prints SQL to review and run):
 
-  ```bash
-  npm run approval -- risk-accept --approval=OA-APTERA-2027-V1 --owner="Graham Chuter" --date=<YYYY-MM-DD> \
-    --missing="<documents not inspected, e.g. written rate confirmation; cancellation terms; guide licence>" \
-    --statement="<why the owner accepts the risk>" --by="Graham Chuter"
-  npm run approval -- risk-withdraw --acceptance=<RA-id> --reason="<why>" --by="Graham Chuter"   # also withdraws dates relying on it
-  ```
+```bash
+npm run approval -- gate-signoff --gate=vat_toms --outcome=cleared --summary="<who advised, reference>" --owner="Graham Chuter" --date=<YYYY-MM-DD> --by="Graham Chuter"
+#   gates: supplier_due_diligence | vat_toms | operating_licensing_liability   (outcome cleared | owner_accepts_risk)
+#          waf_rate_limit | production_email_received                         (outcome attested)
+npm run approval -- gate-withdraw --signoff=<LG-id> --reason="<why>" --by="Graham Chuter"
+```
 
-  Option B is a business decision, not evidence: it records that the owner chose to sell without the
-  documents. Recording an inspected document later does not remove it; withdraw it if it no longer applies.
+`owner_accepts_risk` records a business decision, not clearance; the preflight reports it as WARN.
 
 Release each date only when it should take real payments, ideally in `/admin/approvals` (records the Access
 identity; requires ticking "Open this date for LIVE customer payments"). CLI alternative, one date at a time:
@@ -148,8 +176,9 @@ The tables are generic (product id, supplier id, departure id); nothing is Apter
    (`shared/destinations/chania-resources.ts`); an approval can only narrow the pool, never widen it.
 3. Copy `config/private/owner-approval-aptera-2027.json` to a new private file (new `approvalId`, product,
    supplier, terms version, capacity, departure ids) and a private economics file with the rates.
-4. Apply migrations `0013_owner_approvals` and `0014_owner_risk_acceptance` (already part of the migration
-   set), seed with `npm run approval -- seed --config=...`, record a supplier basis, release per date.
+4. Apply migrations 0013–0015 (already part of the migration set), seed with
+   `npm run approval -- seed --config=...` (the combined approval includes the supplier basis statement),
+   record the launch gate sign-offs that apply, release per date.
 5. Add a test like `workers/bookings/test/owner-approval.test.ts` for the new departures (unapproved,
    approved-not-released, released, over capacity, revoked).
 
@@ -165,10 +194,13 @@ The tables are generic (product id, supplier id, departure id); nothing is Apter
 | Access + operator controls on `/admin` | Genuine (security) | Releases, refunds and personal data |
 | Turnstile, rate limits, D1 caps, 36-minute holds | Genuine (abuse/technical) | Bot holds and card testing |
 | Greek tourism licensing, licensed guide, insurance, VAT/place of supply, seller entity (data-retention policy section 9) | Genuine (legal/tax), outside the system | Operator obligations; the system cannot check them |
-| Supplier basis before a release (inspected document **or** owner risk acceptance) | Genuine (release control), enforced by D1 | A release cannot happen without one. Which one is the owner's choice (section 1.3) |
-| Supplier cancellation terms, rate confirmation, release deadline, licence and insurance copies in writing | Business risk | Owner has confirmed the terms; written copies reduce dispute risk. Without them the owner records a risk acceptance, and the system labels it as such |
-| Staging email delivery | Closed | Owner confirmed receipt of `EMAILTEST-16597c57` on 2026-10-31. Header authentication not yet reported (optional check) |
-| Production email delivery | Genuine (operational) | Customers and the owner rely on these emails; separate test after the production Worker exists (section 5.3) |
+| Supplier basis before a release (combined owner approval, section 1.1) | Commercial, satisfied by the approval; enforced by D1 | Every approval carries the statement; an older approval needs it added once |
+| Supplier insurance and licensing inspected (`supplier_due_diligence`) | **Legal/safety launch gate**, owner sign-off; preflight FAIL while open | Not satisfied by the approval. Written copies inspected, or an explicit owner risk acceptance (WARN) |
+| VAT/TOMS and Greek VAT position (`vat_toms`) | **Legal/tax launch gate**, owner sign-off; preflight FAIL while open | Accountant advice (`docs/adviser-question-pack.md`) |
+| Wow A Tour operating licensing and liability (`operating_licensing_liability`) | **Legal/safety launch gate**, owner sign-off; preflight FAIL while open | Greek licensing route, package-travel position, liability insurance |
+| Staging email delivery | Closed | Owner-reported 2026-10-31: `EMAILTEST-16597c57` delivered to `info@wowatour.com`, SPF/DKIM/DMARC authenticated |
+| Production email delivery | Technical (operational), owner attestation `production_email_received`; preflight FAIL from `pre-payments` | Customers and the owner rely on these emails; separate owner-run test after the production Worker exists (section 5.3) |
+| WAF checkout rate-limit rule, Turnstile enforce | Technical (abuse), preflight FAIL from `pre-payments` | Must be active before payment activation and before any public checkout (sections 6.1, 6.2) |
 | Statement descriptor | Owner preference | Account-wide; the production suffix stays unset until the prefix exists (section 4.3) |
 | Old evidence-hash register (`npm run evidence`, `APTERA_GUIDE_COVERAGE`) | Removed | Replaced by the owner approval record |
 
@@ -229,7 +261,7 @@ npx wrangler secret put STRIPE_SECRET_KEY -c wrangler.production.jsonc
 cd workers/bookings
 npx wrangler d1 create chania-bookings                      # NOT RUN; copy the id into wrangler.production.jsonc
 npx wrangler d1 migrations list chania-bookings --remote -c wrangler.production.jsonc
-npx wrangler d1 migrations apply chania-bookings --remote -c wrangler.production.jsonc   # 0001–0014
+npx wrangler d1 migrations apply chania-bookings --remote -c wrangler.production.jsonc   # 0001–0015
 ```
 
 Migrations: 0001_init, 0002_email_outbox, 0003_operator_actions, 0004_encrypted_passengers,
@@ -238,10 +270,11 @@ Migrations: 0001_init, 0002_email_outbox, 0003_operator_actions, 0004_encrypted_
 (new tables `checkout_attempts`, `checkout_clients`: hashed IP/email counters, purged after 48 hours),
 0013_owner_approvals (owner approvals, covered departures, sale releases, supplier terms, attachment
 fingerprints and the append-only audit log, with immutability triggers; section 1.1),
-0014_owner_risk_acceptance (owner risk acceptances, withdraw-only; a release needs an inspected document or an
-active risk acceptance).
+0014_owner_risk_acceptance (superseded by 0015), 0015_combined_owner_approval (the supplier basis statement on
+the approval itself; risk acceptances retired to `retired_owner_risk_acceptances`; append-only
+`launch_gate_signoffs`).
 
-Verification (expect 14 applied migrations and empty tables; `npm run preflight -- --stage=pre-live` checks the
+Verification (expect 15 applied migrations and empty tables; `npm run preflight -- --stage=dark` checks the
 count against the repository):
 
 ```bash
@@ -281,7 +314,7 @@ store encrypted, never in a repository). Retention: `docs/data-retention-policy.
   duplicates return 200 without reprocessing; checkout is idempotent per booking session; a live
   event reaching a non-live Worker is refused (400) and logged.
 - The webhook path must never be rate limited, challenged or covered by Bot Fight Mode / Super Bot
-  Fight Mode (Stripe cannot solve challenges). The WAF rule in section 9 matches only the checkout path.
+  Fight Mode (Stripe cannot solve challenges). The WAF rule in section 6.2 matches only the checkout path.
 
 ### 4.2 Restricted key
 
@@ -386,15 +419,15 @@ Staging configuration (read-only check 2026-10-31): binding `EMAIL` limited to d
 | Gate | Status |
 |---|---|
 | Staging email delivery | **VERIFIED.** The owner confirmed on 2026-10-31 (08:22 UTC message) that "[Chania bookings STAGING] Email delivery test EMAILTEST-16597c57" arrived in `info@wowatour.com`. It was accepted by Cloudflare on 2026-10-30 at 22:43:54 UTC, Message-ID `<l7eAJlOoUYUphb7QqExtLqEmQg9iul4C0Bu6@chaniashoreexcursions.com>` |
-| Header authentication (SPF/DKIM/DMARC) | **Not yet reported (optional check, section 5.1 step 2).** Not claimed as PASS |
+| Header authentication (SPF/DKIM/DMARC) | **Authenticated (owner-reported, 2026-10-31).** The owner stated the message "was delivered and authenticated". Recorded as owner-reported; the headers were not inspected by the developer |
 | Production email delivery | **OPEN.** Needs its own real test after the production Worker exists (section 5.3). Not run |
 
 No email has been sent since `EMAILTEST-16597c57`.
 
 ### 5.1 Owner check in `info@wowatour.com` (Google Workspace: MX `aspmx.l.google.com`)
 
-Receipt of `EMAILTEST-16597c57` is confirmed. Step 2 (headers) is optional and still open. Steps 3–5 are
-kept for diagnosing any future test that does not arrive.
+Receipt and authentication of `EMAILTEST-16597c57` are owner-reported (2026-10-31). Steps 3–5 are kept for
+diagnosing any future test that does not arrive (including the production test).
 
 1. Gmail search box: `in:anywhere EMAILTEST-16597c57` (covers Spam, Trash and every tab). Also look at the
    Promotions and Updates tabs if tabs are on.
@@ -445,7 +478,7 @@ off and bookings closed throughout.
    bookings can exist yet. These two values stay on afterwards; the live switch needs them.
 2. `cd workers/bookings && npx wrangler deploy -c wrangler.production.jsonc --message "production email test"`.
    Record the version id.
-3. `npm run preflight -- --stage=pre-live` (from the repository root): expect `vars.EMAIL` PASS with
+3. `npm run preflight -- --stage=dark` (from the repository root): expect `vars.EMAIL` PASS with
    `cloudflare/true`.
 4. Browser: `https://bookings.chaniashoreexcursions.com/admin/email-test` → Access sign-in with
    `info@wowatour.com` → tick "Send one test email to info@wowatour.com" → **Send test email**. Note the
@@ -455,7 +488,11 @@ off and bookings closed throughout.
 6. Not received within 15 minutes: follow section 5.1 steps 3–5 (Email Log Search, quarantine, Cloudflare
    Email Service activity and suppression list). Do not resend before the 10-minute interval, and do not
    proceed to the live switch.
-7. Rollback: set both values back to `sink`/`false` and redeploy. Nothing else changes.
+7. Received: record the owner attestation in `/admin/approvals/launch-gates` → "Production email test
+   received" (summary: the reference, inbox/spam, SPF/DKIM/DMARC if checked), or
+   `npm run approval -- gate-signoff --gate=production_email_received --outcome=attested --summary="EMAILTEST-xxxxxxxx in inbox" --owner="Graham Chuter" --date=<YYYY-MM-DD> --by="Graham Chuter"`.
+   The preflight `email.production_received` FAILs from `pre-payments` until this exists.
+8. Rollback: set both values back to `sink`/`false` and redeploy. Nothing else changes.
 
 Then the smoke booking (section 12) confirms that the acknowledgement, confirmation and refund emails reach a
 real customer address in live mode.
@@ -488,7 +525,7 @@ Access application (paste into Zero Trust → Access → Applications → Add an
 
 Then copy, from the application's overview, the **Application Audience (AUD) Tag** into `ACCESS_AUD`, and the
 team domain (Zero Trust → Settings → Custom Pages / team domain) as `https://<team>.cloudflareaccess.com` into
-`ACCESS_TEAM_DOMAIN` in `wrangler.production.jsonc`, then deploy. Check: `npm run preflight -- --stage=pre-live`
+`ACCESS_TEAM_DOMAIN` in `wrangler.production.jsonc`, then deploy. Check: `npm run preflight -- --stage=dark`
 reports `http.access./admin` and `http.access./admin/approvals` as "redirects to Cloudflare Access sign-in", and
 a browser sign-in as `info@wowatour.com` loads `/admin/approvals`. Another address must be refused, by Access or
 by the Worker (403).
@@ -512,7 +549,10 @@ desktop, 390×844 and 412×915 (managed widget, `size: flexible`, fits 390 px).
 3. Secret: `npx wrangler secret put TURNSTILE_SECRET_KEY -c wrangler.production.jsonc` (paste at the prompt).
 4. Set `TURNSTILE_MODE=enforce` in `wrangler.production.jsonc` and deploy the Worker, then deploy the site.
 5. Check: one checkout from a phone completes; `curl` without a token gets 403 `TURNSTILE_FAILED`.
-6. Rollback: set `TURNSTILE_MODE=off` and redeploy the Worker (the widget in the page is then ignored).
+6. Rollback: set `TURNSTILE_MODE=off` and redeploy the Worker (the widget in the page is then ignored). Only
+   while payments are off: from payment activation on, Turnstile must stay enforced, and the preflight
+   (`pre-payments`, `pre-release`) FAILs on `vars.TURNSTILE_MODE`, `secrets.TURNSTILE_SECRET_KEY` and
+   `http.health.turnstile` otherwise.
 
 ### 6.2 WAF rate-limiting rule for checkout (paste-ready)
 
@@ -547,7 +587,18 @@ plan):
 Never add `/api/stripe/webhook`, `/health` or `/admin` to this or any challenge, Bot Fight Mode or Super Bot
 Fight Mode rule. Stripe cannot solve a challenge, and the Worker has its own per-IP and per-email limits
 behind this rule. Check after creating it: Security → Events shows the rule; the existing checkout still works
-from a phone; a Dashboard test webhook still returns 200. Rollback: disable the rule.
+from a phone; a Dashboard test webhook still returns 200. Rollback: disable the rule (only while payments are
+off).
+
+Confirmation for the preflight (`waf.checkout_rule`, FAIL from `pre-payments` until confirmed), either:
+- **Read-only API check (preferred):** create an API token with only **Zone → WAF → Read** on
+  `chaniashoreexcursions.com`, then
+  `CF_WAF_READ_TOKEN=<token> npm run preflight -- --stage=pre-payments --zone-id=<zone id>`. It reads the
+  `http_ratelimit` entrypoint and requires an enabled `block` rule on host, POST and `/api/bookings/checkout`,
+  counting by `ip.src`, at most 10 per minute (or 5 per 10 seconds), and no rule touching `/api/stripe/webhook`,
+  `/health` or `/admin`. Delete the token after launch week.
+- **Owner attestation:** `/admin/approvals/launch-gates` → "WAF checkout rate-limiting rule active", or
+  `npm run approval -- gate-signoff --gate=waf_rate_limit --outcome=attested --summary="Rule 'Chania checkout POST limit' active, 10/min, block 10 min" --owner="Graham Chuter" --date=<YYYY-MM-DD> --by="Graham Chuter"`.
 
 ## 7. Ops production apply order (only after ops production exists)
 
@@ -565,57 +616,77 @@ Record every version id, bookmark and preflight output in a private release log 
 reads D1 with `SELECT` only, and sends unauthenticated GET/OPTIONS requests and one unsigned webhook POST (which
 the Worker refuses). Add `--json=<private path>` to keep a copy; it is written with mode 0600.
 
-No step below writes a sale release except step 15. The seed contains none, the live switch cannot open a date
-(Worker test "release day: going live cannot open a date by itself"), and preflight at steps 7 and 12 fails if
-any date is released.
+Three **separate owner-authorised steps** follow the dark setup, each preceded by its preflight:
+
+| Owner step | What changes | Preflight before it | Preflight after it |
+|---|---|---|---|
+| 1. Stripe live keys | Restricted live key, webhook endpoint and signing secret set on the Worker. Payments stay **off** (the Worker refuses a live key while off: `liveKeyRejected=true`) | `dark`: no FAIL | `pre-payments` |
+| 2. Payment activation | `LIVE_PAYMENTS_CODE_ENABLED = true`, `PAYMENTS_MODE=live`, `BOOKINGS_ENABLED=true`, `LIVE_PAYMENTS_UNLOCK`. Every date still closed | `pre-payments`: **all PASS** (Turnstile enforce, WAF rule, production email, legal/safety gates, supplier basis) | `pre-release` with no date expected |
+| 3. Public date release | One date at a time in `/admin/approvals` | `pre-release`: all PASS | `pre-release --expect-released=<dates>` |
+
+No step below writes a sale release except step 3. The seed contains none, payment activation cannot open a
+date (Worker test "release day: going live cannot open a date by itself"), and every preflight fails if a
+date is released that was not expected.
 
 **A. Before the day (no production change)**
 
-1. Decisions recorded: the legal/tax items (`docs/adviser-question-pack.md`; data-retention policy §9)
-   answered by the accountant/adviser; the supplier basis chosen (section 1.3: inspected document or risk
-   acceptance); the descriptor decision (section 4.3). `npm test` passes.
+1. Decisions: the legal/safety launch gates answered (`docs/adviser-question-pack.md`; data-retention policy
+   §9): supplier insurance/licensing, VAT/TOMS, operating licensing and liability. Owner commercial approval
+   is not legal clearance. The descriptor decision (section 4.3). `npm test` passes.
 2. Merge the feature branch to `main` and push (owner approval).
 3. Note the current Pages production deployment for rollback (on 2026-10-30: `cd7e88ee`, commit
    `ef52840`; re-check on the day) and export it as the baseline:
    `git worktree add /tmp/chania-baseline <live commit> && (cd /tmp/chania-baseline && npm ci && npm run build && mv out /tmp/chania-baseline-out)`.
 
-**B. Infrastructure, payments off, bookings closed**
+**B. Dark setup (owner-authorised; payments off, every real date closed)**
 
-4. D1: create, migrate 0001–0014, verify 14 migrations, record the bookmark (section 3). Seed the owner
-   approval from the prepared file (section 1.3; check its SHA-256 first). Expect 0 releases.
-5. Worker: replace the D1 id, set the secrets (section 2), keep `PAYMENTS_MODE=off` and
-   `BOOKINGS_ENABLED=false`, `npx wrangler deploy -c wrangler.production.jsonc --message "first deploy, closed"`,
-   then `curl https://bookings.chaniashoreexcursions.com/health`. Record the version id. First-deploy rollback:
+4. D1: create, migrate 0001–0015, verify 15 migrations, record the bookmark (section 3). Seed the combined
+   owner approval from the prepared file (section 1.3; check its SHA-256 first). Expect 1 approval with
+   `supplier_basis_source=with_approval`, 16 dates, **0 releases**.
+5. Worker: replace the D1 id, set the non-Stripe secrets (`RATE_LIMIT_SALT`, `PASSENGER_DATA_ENCRYPTION_KEY`,
+   `SUPPLIER_COSTS_JSON`, `OPERATOR_TOKEN`; section 2), keep `PAYMENTS_MODE=off` and `BOOKINGS_ENABLED=false`,
+   `npx wrangler deploy -c wrangler.production.jsonc --message "dark setup, payments off"`, then
+   `curl https://bookings.chaniashoreexcursions.com/health`. Record the version id. First-deploy rollback:
    remove the Custom Domain.
 6. Access application (section 6): put the AUD and team domain into the vars, then deploy.
-7. `npm run preflight -- --stage=pre-live` → **no FAIL**. Expected WARNs at this point: `d1.supplier_basis`
-   (until recorded), `vars.EMAIL` (until step 8) and `vars.TURNSTILE_MODE` (until step 9). Expected MANUAL:
-   `stripe.webhook` (until step 10).
-8. Production email test (section 5.3). It must arrive in `info@wowatour.com` before you continue.
-9. Zone protections: WAF rule (section 6.2); Turnstile widget, secret and `TURNSTILE_MODE=enforce`
-   (section 6.1). A site key without enforce is harmless; enforce without the site key in the build blocks
-   every checkout, so the site build at step 14 must carry the key.
-10. Stripe: restricted key (section 4.2), webhook endpoint (section 4.1), descriptor if chosen (section 4.3).
-    Send a Dashboard test event: expect 200. A wrong signing secret must give 400.
+7. Production email test (section 5.3), then record the `production_email_received` attestation.
+8. Zone protections: WAF rule (section 6.2) and its confirmation (read-only API token or the `waf_rate_limit`
+   attestation); Turnstile widget, `TURNSTILE_SECRET_KEY` and `TURNSTILE_MODE=enforce` (section 6.1). A site
+   key without enforce is harmless; enforce without the site key in the build blocks every checkout, so the
+   site build at step 14 must carry the key.
+9. Monitoring (section 14): uptime check on `/health`; observability on.
+10. Legal/safety launch gate sign-offs recorded in `/admin/approvals/launch-gates` as each is answered.
+    `npm run preflight -- --stage=dark` → **no FAIL**. Expected WARN until done: the three legal/safety gates,
+    `waf.checkout_rule`, `email.production_received`, `vars.TURNSTILE_MODE`/`http.health.turnstile`. INFO:
+    `secrets.stripe` (not set yet). MANUAL: `stripe.webhook`.
 
-**C. Live switch: payments possible, nothing for sale**
+**C. Owner step 1: Stripe live keys (payments stay off)**
 
-11. `LIVE_PAYMENTS_CODE_ENABLED = true` (commit on `main`). Then in `wrangler.production.jsonc` set
-    `PAYMENTS_MODE=live`, `BOOKINGS_ENABLED=true`, `TURNSTILE_MODE=enforce` (email values from step 8), set the
-    `LIVE_PAYMENTS_UNLOCK` secret, and deploy with `--message "live switch, no dates released"`. Record the
-    version id. All 16 dates still answer `409 NOT_RELEASED_FOR_SALE`.
-12. Record the supplier basis chosen in step 1 (section 1.3), then
-    `STRIPE_PREFLIGHT_KEY=<read-only key, optional> npm run preflight -- --stage=pre-release`.
-    Expect **all PASS** (MANUAL for `stripe.webhook` without the optional key), including
-    `d1.releases: none`, `http.availability: none`, `d1.supplier_basis` PASS and `http.health.live_key` PASS.
-    Any FAIL: stop and fix, or roll back (below).
-13. Booking-live approval file, outside the repository or in gitignored `config/private/` (template:
+11. Stripe: restricted key (section 4.2) → `STRIPE_SECRET_KEY`; webhook endpoint (section 4.1) →
+    `STRIPE_WEBHOOK_SECRET`; descriptor if chosen (section 4.3). Send a Dashboard test event: expect 400 while
+    payments are off (live event on a non-live Worker is refused and logged), and 200 after step 2. Then
+    `CF_WAF_READ_TOKEN=<optional> STRIPE_PREFLIGHT_KEY=<optional> npm run preflight -- --stage=pre-payments [--zone-id=<id>]`.
+    **All PASS** is required before step 2, including `waf.checkout_rule`, `vars.TURNSTILE_MODE`,
+    `http.health.turnstile`, `email.production_received`, `d1.supplier_basis`, and the three `gate.*` checks
+    (an "owner accepts the risk" sign-off shows as WARN, never PASS). `http.health.live_key` expects the live
+    key present and refused. Any FAIL: stop.
+
+**D. Owner step 2: payment activation (nothing for sale)**
+
+12. `LIVE_PAYMENTS_CODE_ENABLED = true` (commit on `main`). Then in `wrangler.production.jsonc` set
+    `PAYMENTS_MODE=live`, `BOOKINGS_ENABLED=true` (email and Turnstile values from steps 7–8 stay), set the
+    `LIVE_PAYMENTS_UNLOCK` secret, and deploy with `--message "payment activation, no dates released"`. Record
+    the version id. All 16 dates still answer `409 NOT_RELEASED_FOR_SALE`. Dashboard test webhook → 200.
+13. `npm run preflight -- --stage=pre-release` → **all PASS** (MANUAL for `stripe.webhook` without the
+    optional key), including `d1.releases: none`, `http.availability: none`, `http.health.runtime=live`. Any
+    FAIL: stop and fix, or roll back (below).
+14. Booking-live approval file, outside the repository or in gitignored `config/private/` (template:
     `config/booking-live-approval.example.json`): the exact phrase "I approve public online booking with
     real payments for Ancient Aptera & Chania Old Town", `approvedBy`, `approvedAt`, `expiresAt` (at most
     14 days later), `products: ["ancient-aptera-chania-old-town"]`,
-    `bookingsApiUrl: "https://bookings.chaniashoreexcursions.com"`, `rehearsal: false`.
-14. Site build and checks (check only first; the gate refuses a staging URL, any other product, an
-    expired/missing approval, test keys or rehearsal mode):
+    `bookingsApiUrl: "https://bookings.chaniashoreexcursions.com"`, `rehearsal: false`. Then the site build
+    and checks (check only first; the gate refuses a staging URL, any other product, an expired/missing
+    approval, test keys or rehearsal mode):
 
     ```bash
     BOOKING_PROFILE=booking-live \
@@ -634,11 +705,10 @@ any date is released.
     routes. Then run the same command with `--deploy` and type `deploy booking-live`. With no date released,
     the panel offers no bookable date.
 
-**D. Per-date release (owner, explicit, one date at a time)**
+**E. Owner step 3: public date release (explicit, one date at a time)**
 
-15. Record a D1 bookmark, then in `/admin/approvals` (Access) release **one** date: tick "Open this date for
-    LIVE customer payments" and confirm. Without a supplier basis the button is refused
-    (`SUPPLIER_BASIS_MISSING`).
+15. `npm run preflight -- --stage=pre-release` (all PASS), record a D1 bookmark, then in `/admin/approvals`
+    (Access) release **one** date: tick "Open this date for LIVE customer payments" and confirm.
 16. `npm run preflight -- --stage=pre-release --expect-released=APT-2027-05-06` (the date you released):
     exactly that date is released and bookable.
 17. Safe first real booking (section 12).
@@ -665,17 +735,18 @@ before taking live payments.
 
 | Item | Status | Evidence and what remains |
 |---|---|---|
-| Owner approval + per-date release | GREEN in code and staging, AMBER production | Migrations 0013–0014, server-side gate in checkout, pool and hold insert, append-only audit (Worker tests; staging API checks 33/33 for 0013 and 13/13 for 0014). Production seed prepared and dry-run locally (section 1.3); no date released anywhere |
-| Supplier basis for release | AMBER (owner decision) | D1 refuses a release without an inspected supplier document or an owner risk acceptance (staging 13/13). `OA-APTERA-2027-V1` has neither yet; owner chooses (section 1.3) |
-| Production preflight | GREEN (tool), not run on production | `npm run preflight` (stages pre-live, pre-release, staging): config, secret names, deployed vars, D1 migrations/approval/basis/releases, health, availability, CORS, Access redirect, unsigned webhook, optional Stripe webhook check. Staging 2026-10-31: 12 PASS, 1 WARN (supplier basis). Production baseline today: FAIL, because production does not exist |
+| Owner approval + per-date release | GREEN in code and staging, AMBER production | Migrations 0013–0015, server-side gate in checkout, pool and hold insert, append-only audit (Worker tests; staging API checks 33/33 for 0013, 13/13 for 0014, 13/13 for 0015). Combined production seed prepared and dry-run locally (section 1.3); no date released anywhere |
+| Supplier basis for release | GREEN (combined approval) | Every approval records the owner's supplier basis statement (D1 enforced); `OA-APTERA-2027-V1` has it on staging and in the production seed. No supplier document inspected (none recorded) |
+| Legal and safety launch gates | RED until signed off (owner) | Supplier insurance/licensing, VAT/TOMS, operating licensing and liability: OPEN. Not satisfied by the approval; owner sign-offs in `/admin/approvals/launch-gates`; preflight FAIL from `pre-payments` |
+| Production preflight | GREEN (tool), not run on production | `npm run preflight` (stages `dark`, `pre-payments`, `pre-release`, `staging`): config, secret names per stage, deployed vars, 36-minute hold, D1 migrations/approval/basis/releases, legal gates, WAF rule (read-only API or attestation), Turnstile, production email attestation, health, availability, CORS, Access redirect, unsigned webhook, optional Stripe webhook check. Staging 2026-10-31 after 0015: 15 PASS, 4 INFO, 0 WARN/FAIL. Production `dark` baseline today: 13 FAIL (no production resources exist), as expected |
 | Secrets inventory | GREEN | Production names in section 2 (now incl. `RATE_LIMIT_SALT`, `TURNSTILE_SECRET_KEY`). Staging has `OPERATOR_TEST_TOKEN`, `OPS_SYNC_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `SUPPLIER_COSTS_JSON`, `RATE_LIMIT_SALT`, `TURNSTILE_SECRET_KEY` (Cloudflare always-pass test secret) |
 | Restricted Stripe key | AMBER | Exact permissions listed (section 4.2): Checkout Sessions Write, Refunds Write, nothing else; optional separate read-only preflight key (Webhook Endpoints Read). Worker accepts `rk_test_`/`rk_live_` in their own mode (unit tested). Key not created |
 | Webhook signature verification | GREEN | `constructEventAsync`; event ids deduplicated; live event on a non-live Worker refused. Staging: no signature → 400, bad signature → 400; webhook not rate limited (verified with a burst) |
 | CORS apex + www only | GREEN | Staging check: an unknown origin is not reflected |
 | Abuse protection | GREEN in code, AMBER zone rule | Rate-limit bindings (burst, approximate: a 10/min binding limited at about the 18th request in a probe) behind hard D1 caps: 20 checkouts per IP per hour, 10 per email per hour, 4 active holds per IP, 2 per email, 10 held seats per IP per departure; retries with the same idempotency key are not counted; 413 on oversized bodies; Turnstile behind `TURNSTILE_MODE` (verified with Cloudflare test keys on staging). Verified live on staging (28/28 checks). Owner adds the zone rule (paste-ready in section 6.2); it must never match `/api/stripe/webhook` |
 | Holds and late payments | GREEN | Checkout Session expires after 31 minutes (Stripe minimum 30); seats held 31 + `HOLD_GRACE_MINUTES` (5) = 36 minutes. A payment completing after the hold lapsed re-acquires seats if available; otherwise the booking is flagged `action_required` with an ops alert, never auto-refunded |
-| Email delivery | GREEN staging, AMBER production | Staging delivery **verified**: owner confirmed `EMAILTEST-16597c57` arrived in `info@wowatour.com` (2026-10-31); header authentication not yet reported (optional). Production: separate test through `/admin/email-test` after the Worker and Access exist (section 5.3), not run |
-| Turnstile | GREEN in code, AMBER production widget | Siteverify hostname + action, single use, 5-second fail-closed timeout, blocked-widget notice; Playwright Chromium + WebKit, 3 viewports, on staging in enforce mode with test keys. Owner creates the widget (section 6.1) |
+| Email delivery | GREEN staging, AMBER production | Staging **delivered and authenticated** (owner-reported 2026-10-31, `EMAILTEST-16597c57`, SPF/DKIM/DMARC). Production: separate owner-run test through `/admin/email-test` after the Worker and Access exist, then the `production_email_received` attestation (section 5.3); not run |
+| Turnstile | GREEN in code, AMBER production widget | Siteverify hostname + action, single use, 5-second fail-closed timeout, blocked-widget notice; Playwright Chromium + WebKit, 3 viewports, on staging in enforce mode with test keys. Owner creates the widget (section 6.1); preflight FAILs before payment activation unless enforced |
 | Statement descriptor | AMBER | Owner decision, account-wide (section 4.3); production suffix unset meanwhile |
 | Booking-live build | GREEN | Approval-gated profile (section 8 step 14); rehearsed on staging against the staging Worker (`booking-live-rehearsal`), Playwright Chromium + WebKit at desktop, 390×844, 412×915 |
 | PII encryption and retention | AMBER | Policy: `docs/data-retention-policy.md` (owner to confirm periods and the controller entity). Abuse data purged automatically after 48 hours; business records are never deleted automatically |
@@ -691,6 +762,21 @@ before taking live payments.
 | Secret scanning | GREEN | `gitleaks` 8.30.1 over full git history: 2 findings, both a test UUID used as an idempotency key (false positives); 2026-10-31 commits scanned separately (section 10); `scripts/credentials-scan.mjs` and the cost-leak scan pass on `out/` and tracked files; private rates and the supplier name absent from every tracked file and from `out/` |
 
 ## 10. Verification record (2026-10-31)
+
+Final production preparation (owner brief 2026-10-31 08:54 UTC):
+- Commits (local, not pushed): `576a2ed` combined owner approval (migration 0015), launch gates, admin page,
+  CLI; `37d9d13` preflight stages, WAF/Turnstile/legal/email checks; plus the documentation commit.
+  Unit and Worker tests 332/332 (14 files); typecheck clean; lint 0 errors.
+- Staging D1: bookmark before 0015 `000000e9-00000002-00005115-c72c3b37b860476f0ee4777ea4179f11`; 0015 applied;
+  `OA-APTERA-2027-V1` given the statement (source `added_to_existing_approval`); 0 real releases; 0 launch gate
+  sign-offs. Staging Worker `5ea165c5` (code `37d9d13`), previous `409f88bb` (code `a28b118`, which reads the
+  retired table: roll back only together with the bookmark restore).
+- Staging API checks 13/13; staging preflight 15 PASS, 4 INFO. Production seed dry run (0001–0015): 1 combined
+  approval, 16 dates, 0 releases; one explicit release opened exactly one date.
+- 36-minute hold and reconciliation: `hold-timing.ts`, `checkout.ts`, webhook, reconciliation code and both
+  Wrangler configs unchanged since `a28b118`; `HOLD_GRACE_MINUTES=5` checked by the preflight.
+
+Earlier the same day:
 
 - Commits on `feature/aptera-old-town-booking` (local, not pushed): `afa52e9` owner approval + per-date
   release (replaces the evidence-hash gate), `7b74fca` Turnstile action/timeout/notice, `3a50115` E2E updates,
@@ -724,22 +810,19 @@ before taking live payments.
 
 ## 11. Remaining blockers before release
 
-1. Legal/tax decisions (data-retention policy section 9; questions in `docs/adviser-question-pack.md`): seller
-   entity, VAT scheme and Greek VAT exposure, Greek tourism licensing route for a UK company (Greek agent or
-   contracting through a licensed Greek agency), licensed guide confirmation, insurance, package-travel
-   position, myDATA. **Genuine risk.**
-2. Supplier basis for `OA-APTERA-2027-V1`: an inspected supplier document, or an explicit owner risk acceptance
-   (section 1.3). Enforced by D1; no date can be released without it. **Owner decision on a business risk.**
-3. Production email delivery test (section 5.3) after the production Worker and Access exist. **Genuine
-   (operational).** Staging delivery is verified.
-4. Statement descriptor decision (account-wide; section 4.3). **Owner preference**; the suffix stays unset
+1. **Legal/safety launch gates** (not satisfied by the owner approval): supplier insurance and licensing
+   inspection; VAT/TOMS and the Greek VAT position; Wow A Tour operating licensing (Greek agent or licensed
+   Greek agency) and liability, package-travel position, myDATA (data-retention policy §9;
+   `docs/adviser-question-pack.md`). Owner sign-off each. **Genuine risk.**
+2. Production email delivery test (section 5.3) and its attestation. **Technical (operational).**
+3. WAF rule and Turnstile enforce, confirmed before payment activation. **Technical (abuse).**
+4. Owner merge and push; owner-authorised dark setup (D1 + combined seed, Worker, Access, monitoring).
+5. The three owner steps: Stripe live keys → `pre-payments` all PASS → payment activation → `pre-release`
+   all PASS → per-date release, then the safe first real booking (section 12).
+6. Statement descriptor decision (account-wide; section 4.3). **Owner preference**; the suffix stays unset
    meanwhile.
-5. Owner merge and push; creation of production resources (D1 + approval seed, Worker and secrets, Access
-   application, Stripe restricted key and webhook, WAF rule, Turnstile widget); preflight pre-live and
-   pre-release; release authorisation (approval file).
-6. Per-date release of the first date by the owner, then the safe first real booking (section 12).
-7. Optional for launch: header authentication result for the staging email; ops production and the ops merge
-   (bookings are handled in `/admin` meanwhile).
+7. Optional: an inspected supplier document (never required for a release); ops production and the ops
+   merge (bookings are handled in `/admin` meanwhile).
 
 ## 12. Safe first real booking
 
@@ -761,75 +844,92 @@ Record every version id, bookmark, preflight output and time in a private releas
 
 ### 13.0 Gate list
 
-| Gate | Status (2026-10-31) | Kind |
-|---|---|---|
-| Staging email delivery | **VERIFIED.** Owner confirmed receipt of `EMAILTEST-16597c57` in `info@wowatour.com`, 2026-10-31. Header authentication not yet reported (optional check) | Closed |
-| Production email delivery | OPEN: separate real test after the production Worker and Access exist (§5.3) | Genuine (operational) |
-| Legal/tax answers (§9 of the data-retention policy; `docs/adviser-question-pack.md`) | OPEN | Genuine risk |
-| Supplier basis for `OA-APTERA-2027-V1` (inspected document or owner risk acceptance, §1.3) | OPEN, enforced by D1 | Owner decision on a business risk |
-| Statement descriptor (§4.3) | OPEN; production suffix unset meanwhile | Owner preference |
-| Merge and push of the feature branch | OPEN | Release control |
-| Production resources (D1, Worker, secrets, Access, WAF, Turnstile, Stripe key and webhook) | Prepared, none created | Genuine (security/payment) |
-| Per-date release + safe first booking | OPEN; 0 dates released anywhere | Genuine (release control) |
+Owner commercial approval is not legal clearance: the commercial gate below does not satisfy any legal/safety
+gate.
+
+| Gate | Class | Status (2026-10-31) | How it is closed |
+|---|---|---|---|
+| Owner commercial approval incl. supplier basis statement (`OA-APTERA-2027-V1`) | **Commercial** | Staging: recorded (statement added once). Production: in the prepared seed | Seed at dark setup (§1.3) |
+| Per-date sale release | **Commercial** (owner step 3) | OPEN; 0 dates released anywhere | `/admin/approvals`, one date at a time (§8 E) |
+| Supplier insurance and licensing inspected | **Legal/safety** | OPEN | Owner sign-off `supplier_due_diligence` (§1.3); preflight FAIL from `pre-payments` |
+| VAT/TOMS and Greek VAT position | **Legal/tax** | OPEN | Owner sign-off `vat_toms` after accountant advice |
+| Wow A Tour operating licensing and liability | **Legal/safety** | OPEN | Owner sign-off `operating_licensing_liability` after adviser/insurer |
+| Staging email delivery | Technical | **CLOSED**: delivered and authenticated (SPF/DKIM/DMARC), owner-reported 2026-10-31 | — |
+| Production email delivery | Technical | OPEN | Owner-run test (§5.3) + attestation `production_email_received` |
+| WAF checkout rate-limit rule | Technical | OPEN | Rule (§6.2) + read-only API check or attestation `waf_rate_limit`; before payment activation |
+| Turnstile enforce | Technical | OPEN | Widget + secret + `TURNSTILE_MODE=enforce` (§6.1); before payment activation |
+| Production resources (D1, Worker, Access, monitoring) | Technical | Prepared, none created | Owner-authorised dark setup (§8 B) |
+| Stripe live keys | Technical (owner step 1) | OPEN | §4.1, §4.2; then preflight `pre-payments` |
+| Payment activation | Technical (owner step 2) | OPEN | After `pre-payments` all PASS (§8 D) |
+| Merge and push; booking-live approval file | Release control | OPEN | Owner |
+| Statement descriptor (§4.3) | **Owner preference** | OPEN; production suffix unset meanwhile | Owner |
 
 ### 13.1 Before the day
-- [ ] Legal/tax answers recorded (data-retention policy §9; `docs/adviser-question-pack.md`): seller entity, VAT
-      scheme and Greek VAT exposure, Greek licensing route (Greek agent or contracting through a licensed Greek
-      agency), licensed guide, insurance, package-travel position, myDATA.
-- [x] Staging email received in `info@wowatour.com` (owner-confirmed 2026-10-31, `EMAILTEST-16597c57`).
-- [ ] Optional: SPF/DKIM/DMARC results of that email reported (§5.1 step 2). Not yet reported.
-- [ ] Supplier basis chosen: inspected supplier document, or an owner risk acceptance (§1.3).
+- [ ] Legal/safety answers obtained (data-retention policy §9; `docs/adviser-question-pack.md`): seller entity,
+      VAT scheme and Greek VAT exposure, Greek licensing route, licensed guide, supplier insurance/licensing,
+      package-travel position, liability insurance, myDATA. Each recorded later as a launch gate sign-off.
+- [x] Staging email delivered and authenticated (owner-reported 2026-10-31, `EMAILTEST-16597c57`).
+- [x] Supplier basis: part of the combined owner approval (no separate step).
 - [ ] Statement descriptor changed and checked (§4.3), or the production suffix stays unset.
 - [ ] Feature branch reviewed, merged to `main` and pushed by the owner.
 
-### 13.2 Database (§3, §1.3)
+### 13.2 Database (§3, §1.3) — dark setup
 - [ ] `wrangler d1 create chania-bookings`; id copied into `wrangler.production.jsonc`.
-- [ ] Migrations 0001–0014 applied; 14 rows in `d1_migrations`; tables empty.
+- [ ] Migrations 0001–0015 applied; 15 rows in `d1_migrations`; tables empty.
 - [ ] Time Travel bookmark recorded.
 - [ ] Prepared seed `config/private/sql/production-seed-OA-APTERA-2027-V1.sql` checked against its `.sha256`, then
-      executed; one active approval `OA-APTERA-2027-V1`, 16 dates, **0 releases**.
+      executed; one active approval `OA-APTERA-2027-V1` with `supplier_basis_source=with_approval`, 16 dates,
+      **0 releases**.
 
-### 13.3 Worker, Access and preflight (§2, §6)
-- [ ] Secrets: `STRIPE_SECRET_KEY` (restricted live), `STRIPE_WEBHOOK_SECRET`, `LIVE_PAYMENTS_UNLOCK`,
-      `RATE_LIMIT_SALT`, `TURNSTILE_SECRET_KEY`, `OPERATOR_TOKEN` (random, unused in live),
+### 13.3 Worker, Access, monitoring and preflight (§2, §6, §14) — dark setup
+- [ ] Non-Stripe secrets: `RATE_LIMIT_SALT`, `OPERATOR_TOKEN` (random, unused in live),
       `PASSENGER_DATA_ENCRYPTION_KEY`, `SUPPLIER_COSTS_JSON`. Never `OPERATOR_TEST_TOKEN`.
-- [ ] First deploy with `PAYMENTS_MODE=off`, `BOOKINGS_ENABLED=false`; `/health` answers; version id recorded.
+- [ ] Deploy with `PAYMENTS_MODE=off`, `BOOKINGS_ENABLED=false`; `/health` answers; version id recorded.
 - [ ] Access application as defined in §6 (paths `admin` and `admin/*`, Allow `info@wowatour.com`, 8 hours); AUD
       and team domain in vars; `ADMIN_ALLOWED_EMAILS` set; redeployed.
-- [ ] `npm run preflight -- --stage=pre-live`: no FAIL.
+- [ ] Uptime check on `/health` alerting `info@wowatour.com`.
+- [ ] `npm run preflight -- --stage=dark`: no FAIL.
 
-### 13.4 Email (§5.3)
+### 13.4 Email (§5.3) — dark setup
 - [ ] `EMAIL_DELIVERY=cloudflare`, `EMAIL_SENDING_ENABLED=true` (payments off, bookings closed); deployed.
 - [ ] `/admin/email-test` → one PRODUCTION test to `info@wowatour.com`; reference recorded; **received**.
-- [ ] Smoke booking emails (acknowledgement, confirmation, refund) arrive (§12).
+- [ ] Attestation `production_email_received` recorded.
 
-### 13.5 Abuse protection and Turnstile (§6.1, §6.2)
-- [ ] WAF rate-limiting rule from §6.2 on the checkout path only (never the webhook, `/health` or `/admin`).
-- [ ] Turnstile widget for apex + www (Managed); site key in the build, secret in the Worker, `TURNSTILE_MODE=enforce`.
+### 13.5 Abuse protection and Turnstile (§6.1, §6.2) — before payment activation
+- [ ] WAF rate-limiting rule from §6.2 on the checkout path only (never the webhook, `/health` or `/admin`);
+      confirmed by the read-only API check or the `waf_rate_limit` attestation.
+- [ ] Turnstile widget for apex + www (Managed); secret in the Worker, `TURNSTILE_MODE=enforce`; site key ready
+      for the build.
 
-### 13.6 Stripe (§4)
-- [ ] Restricted live key: Checkout Sessions **Write**, Refunds **Write**, everything else None (§4.2).
+### 13.6 Legal/safety launch gates — before payment activation
+- [ ] `supplier_due_diligence`, `vat_toms`, `operating_licensing_liability` signed off in
+      `/admin/approvals/launch-gates` (`cleared`, or `owner accepts the risk`, which stays a WARN).
+
+### 13.7 Owner step 1: Stripe live keys (§4) — payments stay off
+- [ ] Restricted live key: Checkout Sessions **Write**, Refunds **Write**, everything else None (§4.2) →
+      `STRIPE_SECRET_KEY`.
 - [ ] Webhook `https://bookings.chaniashoreexcursions.com/api/stripe/webhook`, events exactly:
       `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
-      `checkout.session.expired`, `payment_intent.payment_failed`, `charge.refunded`, `refund.updated`.
-- [ ] Dashboard test event → 200; wrong secret → 400.
+      `checkout.session.expired`, `payment_intent.payment_failed`, `charge.refunded`, `refund.updated` →
+      `STRIPE_WEBHOOK_SECRET`.
+- [ ] `npm run preflight -- --stage=pre-payments`: **all PASS** (WARN only for an owner-accepted legal risk).
 
-### 13.7 Live switch, nothing for sale (§8 steps 11–12)
+### 13.7a Owner step 2: payment activation, nothing for sale (§8 D)
 - [ ] `LIVE_PAYMENTS_CODE_ENABLED = true` on `main`, `PAYMENTS_MODE=live`, `BOOKINGS_ENABLED=true`,
       `TURNSTILE_MODE=enforce`, `LIVE_PAYMENTS_UNLOCK` set; deployed; version id recorded.
-- [ ] Supplier basis recorded (§1.3).
+- [ ] Dashboard test webhook → 200; wrong secret → 400.
 - [ ] `npm run preflight -- --stage=pre-release`: all PASS, `d1.releases: none`, `http.availability: none`.
-- [ ] Operator API refused in live mode (expected); `/admin/approvals` shows the approval card with the label
-      "Owner confirmed — supplier correspondence retained externally" and the supplier basis.
+- [ ] `/admin/approvals` shows the approval card with "Commercial confirmation (supplier basis)", "Supplier
+      documents inspected", and the red "Not covered by this approval" panel with each legal gate's status.
 
-### 13.8 Site (§8 steps 13–14)
+### 13.8 Site (§8 step 14)
 - [ ] Baseline export of the current production deployment (re-check it is still `cd7e88ee`).
 - [ ] Booking-live approval file (exact phrase, ≤ 14 days, Aptera only, production API, `rehearsal: false`).
 - [ ] `safe-deploy.sh` check only passes: diff = FAQ answer + 5 schedule rows + Aptera booking panel + 2 `/book/` routes.
 - [ ] Deploy (`--deploy`, type `deploy booking-live`).
 
-### 13.9 Sale release and first booking (§8 steps 15–18, §12)
-- [ ] D1 bookmark, then release **one** date in `/admin/approvals` (tick "Open this date for LIVE customer payments").
+### 13.9 Owner step 3: public date release and first booking (§8 E, §12)
+- [ ] Preflight `pre-release` all PASS, D1 bookmark, then release **one** date in `/admin/approvals` (tick "Open this date for LIVE customer payments").
 - [ ] `npm run preflight -- --stage=pre-release --expect-released=<that date>`: all PASS.
 - [ ] Owner books 1 seat with own card → acknowledgement → `/admin` → decline as test → refund → email → seat freed.
 - [ ] `calculated_statement_descriptor` on the charge as expected.

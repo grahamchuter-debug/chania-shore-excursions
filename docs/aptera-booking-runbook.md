@@ -3,6 +3,11 @@
 Applies to the Chania bookings Worker. Supplier identity, contact details and costs are in
 `wowatour-ops` and gitignored private config, never here.
 
+> Written for the staging (Stripe TEST) phase. For production preparation, the owner approval model and
+> release, `docs/production-release-runbook.md` is authoritative: the approved price is €169 per occupied
+> seat, a production Worker config exists (`wrangler.production.jsonc`, not deployed), and the 2027 dates open
+> only through the owner approval and a per-date release. Figures below that differ are historical.
+
 ## Scope: Stripe test mode only
 
 - The only deployed Worker is `chania-bookings-staging` (`PAYMENTS_MODE=test`). Its webhook refuses
@@ -133,21 +138,30 @@ Confirming from `action_required` force-allocates the seats, so check the confir
 
 ## Opening a departure for sale (owner approval required)
 
-In `shared/destinations/chania-departures.ts`, per date:
+The 16 real 2027 dates are owner-controlled (`launchControl: "owner_approval"` in
+`shared/destinations/chania-departures.ts`): their static `sellable` and supplier/guide flags are ignored. A
+date sells only when all of these hold, enforced on the server:
 
-1. Supplier confirms in writing → set `supplier.vehicles.minivan6` and/or `sprinter10`
-   (`confirmed`, or `guaranteed` for the Sprinter) and `supplier.supplierReference`.
+1. One combined **owner approval** in D1 covers it (commercial terms, capacity and the supplier basis
+   statement; `/admin/approvals` or the prepared seed, see `docs/production-release-runbook.md` §1.1, §1.3).
+2. The owner has **released that date** (`/admin/approvals`, one date at a time).
+3. Bookings are enabled and payments are active (separate owner steps, runbook §8).
+
+Owner commercial approval is not legal clearance: supplier insurance/licensing, VAT/TOMS and operating
+licensing/liability are separate launch gates (`/admin/approvals/launch-gates`, runbook §13.0).
+
+TEST departures (staging only) still use the static flags below:
+
+1. Supplier confirms → set `supplier.vehicles.minivan6` and/or `sprinter10` and `supplier.supplierReference`.
 2. Guide confirmed and verified → `supplier.guide = "confirmed"`, `guideReservationVerified = true`.
-3. Owner approves the date → `sellable.approved`, `approvedBy`, `approvedAt`.
-4. Price approval is global: `APTERA_COMMERCIALS.priceApproval` in `chania-products.ts`.
-5. Redeploy the bookings Worker; rebuild the site only if copy changed.
+3. `sellable.approved`, `approvedBy`, `approvedAt`; price approval is global (`APTERA_COMMERCIALS.priceApproval`).
 
 ## Rollback
 
 | Component | How |
 | --- | --- |
 | Booking on the site | Set `BOOKINGS_ENABLED=false` on the Worker and wait ~45 minutes for open Checkouts to finish or expire. Then rebuild with `NEXT_PUBLIC_CHANIA_BOOKING_RUNTIME=off` (the default). Faster: redeploy the previous Pages deployment from the dashboard. |
-| Bookings Worker | `npx wrangler rollback <version-id> --config workers/bookings/wrangler.jsonc`; or `BOOKINGS_ENABLED=false` (checkout refuses, webhooks still process). D1 migrations are additive, so older versions run against the newer schema. |
+| Bookings Worker | `npx wrangler rollback <version-id> --config workers/bookings/wrangler.jsonc`; or `BOOKINGS_ENABLED=false` (checkout refuses, webhooks still process). D1 migrations are additive except 0015, which renames `owner_risk_acceptances`: Worker versions older than code `576a2ed` need the D1 bookmark taken before 0015 restored with them. |
 | Ops sync | Set `OPS_SYNC_MODE=off` or `dry_run` and redeploy the Worker. |
 | Stripe | Disable the webhook endpoint in the Stripe dashboard (payments already taken still need handling). |
 
