@@ -7,6 +7,8 @@ import { buildMetadata } from "@/lib/seo";
 import { SITE } from "@/lib/site";
 import { ENQUIRY_SITE_ID } from "@/lib/enquiry";
 import { ENQ_CHQ_Z8Q987 } from "@/lib/personal-request";
+import { bookingEnabled } from "@/lib/booking-runtime";
+import Link from "next/link";
 
 const path = ENQ_CHQ_Z8Q987.path;
 const title = "Request your Chania port day";
@@ -60,13 +62,26 @@ export default function PersonalisedRequestPage() {
               </div>
             </dl>
             <p className="mt-4 text-sm text-gray-700">
-              This page is a request for your sailing. We will confirm the excursion, timing, price in euro and
-              cancellation terms with you before any payment is taken. Nothing is charged on this form.
+              This reservation is conditional. A payment, when booking opens, does not confirm the excursion. We confirm
+              only after our local partner accepts the departure. If they decline, we will offer an alternative tour or a
+              full refund.
+            </p>
+            <p className="mt-3 text-sm text-gray-700">
+              The proposed price is €{ENQ_CHQ_Z8Q987.proposedRetailEur} per person, pending final commercial approval.
+              This departure is awaiting supplier confirmation and is kept separate from the 2027 programme. Nothing is
+              charged on this form while online booking is closed.
             </p>
             <p className="mt-3 text-sm text-gray-700">
               Free cancellation until 14 days before departure is the condition requested for this sailing. We will
               confirm that in writing with the booking details.
             </p>
+            {bookingEnabled ? (
+              <p className="mt-4">
+                <Link className="btn-primary inline-flex" href={ENQ_CHQ_Z8Q987.bookingPath}>
+                  Continue to your booking request
+                </Link>
+              </p>
+            ) : null}
             <EnquiryFormShell
               siteId={ENQUIRY_SITE_ID}
               fallbackEmail={SITE.email}

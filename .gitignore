@@ -40,9 +40,10 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Worker local secrets
+# Worker local secrets and Wrangler local state
 .dev.vars*
 !.dev.vars.example
+**/.wrangler/
 
 # Private commercial data (supplier costs) — never commit
 config/private/

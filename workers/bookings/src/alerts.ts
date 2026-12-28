@@ -26,7 +26,9 @@ export type AlertKind =
   | "below_minimum_warning"
   | "projected_loss"
   | "webhook_missed"
-  | "late_payment_reacquired";
+  | "late_payment_reacquired"
+  | "supplier_departure_declined"
+  | "supplier_alternative_proposed";
 
 type AlertEnv = { DB: D1Database; OPS_ALERT_EMAIL?: string; PAYMENTS_MODE?: string };
 
@@ -68,6 +70,10 @@ const NEXT_STEP: Partial<Record<AlertKind, string>> = {
     "The booking was reconciled from Stripe. Check Stripe → Developers → Webhooks for failed deliveries to the bookings endpoint and the Worker logs.",
   late_payment_reacquired:
     "No action needed if the seats look right: the payment arrived after the seat hold lapsed and the seats were still free, so they were secured.",
+  supplier_departure_declined:
+    "The supplier declined this departure. Offer the customer an alternative tour or issue a full refund. Do not treat the decline as an automatic refund.",
+  supplier_alternative_proposed:
+    "The supplier proposed a different arrangement. Review it with the customer before confirming or refunding.",
 };
 
 export async function raiseOpsAlert(env: AlertEnv, alert: OpsAlertInput): Promise<boolean> {

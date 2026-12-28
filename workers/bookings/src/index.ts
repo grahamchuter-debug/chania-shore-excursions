@@ -16,6 +16,7 @@ import { turnstileEnforced } from "./turnstile";
 import { abuseProtectionEnabled } from "./abuse";
 import { holdGraceMs, stagingHoldTtlMs } from "./hold-timing";
 import { handleOperatorReviewAction, handleOperatorReviewPage } from "./routes/operator-review";
+import { handleSupplierDeparturesAction, handleSupplierDeparturesPage } from "./routes/supplier-departures";
 import { handleGetCheckoutSession } from "./routes/session";
 import { handleStripeWebhook } from "./routes/webhook";
 import { isLiveStripeSecret } from "./stripe-guard";
@@ -97,6 +98,10 @@ function routeApiRequest(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return handleOperatorReviewPage(request, env);
     case "POST /operator/review/action":
       return handleOperatorReviewAction(request, env);
+    case "GET /supplier/departures":
+      return handleSupplierDeparturesPage(request, env);
+    case "POST /supplier/departures/action":
+      return handleSupplierDeparturesAction(request, env);
     default:
       return Promise.resolve(jsonResponse({ ok: false, code: "NOT_FOUND", message: "Unknown route." }, 404));
   }

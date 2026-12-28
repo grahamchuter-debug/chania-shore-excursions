@@ -2,6 +2,7 @@ import type { BookableProductConfig } from "../world-booking/types";
 import type { DepartureCommercials, DepartureConfig } from "../world-booking/departures";
 import {
   AGIA_TRIADA_DEPARTURES_2027,
+  AGIA_TRIADA_DEPARTURES_2028,
   AGIA_TRIADA_TEST_DEPARTURES,
   APTERA_DEPARTURES_2027,
   APTERA_TEST_DEPARTURES,
@@ -47,7 +48,7 @@ function tour(
 
 export const CHANIA_TOURS: readonly ChaniaTour[] = [
   tour("T1", APTERA_PRODUCT_ID, APTERA_COMMERCIALS, { kind: "licensed", fromSeats: 1 }, APTERA_DEPARTURES_2027, APTERA_TEST_DEPARTURES),
-  tour("T2", AGIA_TRIADA_PRODUCT_ID, AGIA_TRIADA_COMMERCIALS, { kind: "licensed", fromSeats: 1 }, AGIA_TRIADA_DEPARTURES_2027, AGIA_TRIADA_TEST_DEPARTURES),
+  tour("T2", AGIA_TRIADA_PRODUCT_ID, AGIA_TRIADA_COMMERCIALS, { kind: "licensed", fromSeats: 1 }, [...AGIA_TRIADA_DEPARTURES_2027, ...AGIA_TRIADA_DEPARTURES_2028], AGIA_TRIADA_TEST_DEPARTURES),
   // Driver-led below 10; an English-speaking guide must be claimed when the 10th seat is sold.
   tour("T3", FALASSARNA_PRODUCT_ID, FALASSARNA_COMMERCIALS, { kind: "english", fromSeats: 10 }, FALASSARNA_DEPARTURES_2027, FALASSARNA_TEST_DEPARTURES),
 ];
