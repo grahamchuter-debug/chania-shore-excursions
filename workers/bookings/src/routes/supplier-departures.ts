@@ -85,14 +85,31 @@ export async function handleSupplierDeparturesPage(request: Request, env: Env): 
   }
   const token = tokenFrom(request);
   const responses = await listSupplierDepartureResponses(env);
-  const sections = (["2027", "2028"] as const)
-    .map((season) => {
+  const groups = [
+    {
+      title: "2027 Ancient Aptera proposed departures",
+      note: "These 16 dates are the priority 2027 programme. Please confirm availability, vehicle and guide, vehicle and guide costs, the minimum passenger requirement, and cancellation terms. Accepting a date does not open sale.",
+      match: (id: string, date: string) => id.startsWith("APT-") && commercialSeason(date) === "2027",
+    },
+    {
+      title: "2027 Agia Triada proposed departures",
+      note: "These 2027 dates remain proposed. The proposed shared price is €154 per person, with four paying passengers as the proposed commercial minimum, subject to owner approval and your confirmation. Accepting a date does not open sale.",
+      match: (id: string, date: string) => id.startsWith("AGT-") && commercialSeason(date) === "2027",
+    },
+    {
+      title: "2028 proposed departures",
+      note: "2028 dates are kept separate from the 2027 commercial target. Accepting a date does not open sale or take payment.",
+      match: (id: string, date: string) => commercialSeason(date) === "2028",
+    },
+  ] as const;
+  const sections = groups
+    .map((group) => {
       const rows = supplierAcceptanceDepartures()
-        .filter((d) => commercialSeason(d.date) === season)
+        .filter((d) => group.match(d.id, d.date))
         .map((d) => {
           const response = responses.get(d.id);
           return `<div class="row">
-            <div class="label">${escapeHtml(d.id)} · ${escapeHtml(season)} season</div>
+            <div class="label">${escapeHtml(d.id)} · ${escapeHtml(commercialSeason(d.date))} season</div>
             <p><strong>${escapeHtml(formatHumanBookingDate(d.date))}</strong> · ${escapeHtml(d.shipName)} · ${escapeHtml(d.portArrival)}–${escapeHtml(d.portDeparture)}</p>
             <p class="muted">${escapeHtml(supplierStatusLabel(response))}${response?.alternative_note ? ` — ${escapeHtml(response.alternative_note)}` : ""}</p>
             <form class="actions" method="POST" action="/supplier/departures/action">
@@ -100,24 +117,20 @@ export async function handleSupplierDeparturesPage(request: Request, env: Env): 
               <input type="hidden" name="departureId" value="${escapeHtml(d.id)}">
               <button class="accept" name="action" value="accept" type="submit">Accept this departure</button>
               <button class="decline" name="action" value="decline" type="submit">Decline this departure</button>
-              <label class="label" for="alt-${escapeHtml(d.id)}">Propose an alternative arrangement</label>
-              <textarea id="alt-${escapeHtml(d.id)}" name="alternativeNote" maxlength="1000" placeholder="Different timing, vehicle or itinerary"></textarea>
-              <button class="alt" name="action" value="alternative" type="submit">Send alternative proposal</button>
+              <label class="label" for="alt-${escapeHtml(d.id)}">Confirm details or propose an alternative</label>
+              <textarea id="alt-${escapeHtml(d.id)}" name="alternativeNote" maxlength="1000" placeholder="Availability, vehicle and guide, costs, minimum passengers, cancellation terms, or a different arrangement"></textarea>
+              <button class="alt" name="action" value="alternative" type="submit">Send confirmation or alternative</button>
             </form>
           </div>`;
         })
         .join("");
-      return `<div class="card"><h2>${season} proposed departures</h2><p class="muted">${
-        season === "2028"
-          ? "2028 dates are kept separate from the 2027 commercial target. Accepting a date does not open sale or take payment."
-          : "These 2027 dates remain proposed. Accepting a date does not open sale."
-      }</p>${rows}</div>`;
+      return `<div class="card"><h2>${escapeHtml(group.title)}</h2><p class="muted">${escapeHtml(group.note)}</p>${rows}</div>`;
     })
     .join("");
 
   return htmlPage(
     "Supplier departure acceptance",
-    `<div class="card"><h1>Departure acceptance</h1><p class="muted">Accept, decline, or propose an alternative for each proposed departure. A decline does not refund a customer automatically; Wow A Tour will offer an alternative tour or a full refund.</p></div>${sections}`,
+    `<div class="card"><h1>Departure acceptance</h1><p class="muted">Please confirm availability, vehicle and guide, vehicle and guide costs, minimum passenger requirements and cancellation terms for each proposed departure. You can accept, decline, or propose an alternative. A decline does not refund a customer automatically; Wow A Tour will offer an alternative tour or a full refund.</p></div>${sections}`,
   );
 }
 

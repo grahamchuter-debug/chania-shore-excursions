@@ -17,6 +17,7 @@ describe("ENQ-CHQ-Z8Q987 personalised request", () => {
     expect(ENQ_CHQ_Z8Q987.departureId).toBe("AGT-2028-04-06");
     expect(ENQ_CHQ_Z8Q987.bookingPath).toContain("departure=AGT-2028-04-06");
     expect(ENQ_CHQ_Z8Q987.proposedRetailEur).toBe(154);
+    expect(ENQ_CHQ_Z8Q987.proposedMinimumPaying).toBe(4);
     const blob = JSON.stringify(ENQ_CHQ_Z8Q987).toLowerCase();
     expect(blob).not.toMatch(/shore excursions group|euchpvtwine|moysidis|1008\.99|898/);
   });

@@ -67,9 +67,11 @@ export default function PersonalisedRequestPage() {
               full refund.
             </p>
             <p className="mt-3 text-sm text-gray-700">
-              The proposed price is €{ENQ_CHQ_Z8Q987.proposedRetailEur} per person, pending final commercial approval.
-              This departure is awaiting supplier confirmation and is kept separate from the 2027 programme. Nothing is
-              charged on this form while online booking is closed.
+              The proposed shared price is €{ENQ_CHQ_Z8Q987.proposedRetailEur} per person, with{" "}
+              {ENQ_CHQ_Z8Q987.proposedMinimumPaying} paying passengers as the proposed commercial minimum. Both are
+              subject to final commercial approval and supplier confirmation. This departure is awaiting supplier
+              confirmation and is kept separate from the 2027 programme. Nothing is charged on this form while online
+              booking is closed.
             </p>
             <p className="mt-3 text-sm text-gray-700">
               Free cancellation until 14 days before departure is the condition requested for this sailing. We will

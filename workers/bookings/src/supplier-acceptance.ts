@@ -2,11 +2,12 @@
  * Supplier acceptance of proposed departures. Public/admin facts only in this module:
  * no supplier trading name, rates or margins.
  */
-import { AGIA_TRIADA_PRODUCT_ID } from "../../../shared/destinations/chania-products";
 import {
   AGIA_TRIADA_DEPARTURES_2027,
   AGIA_TRIADA_DEPARTURES_2028,
+  APTERA_DEPARTURES_2027,
 } from "../../../shared/destinations/chania-departures";
+import { findChaniaDeparture } from "../../../shared/destinations/chania-tours";
 import type { DepartureConfig } from "../../../shared/world-booking/departures";
 import { raiseOpsAlert } from "./alerts";
 import { updateBookingState } from "./db";
@@ -25,7 +26,15 @@ export type SupplierDepartureResponse = {
 type DbEnv = { DB: D1Database; OPS_ALERT_EMAIL?: string; PAYMENTS_MODE?: string };
 
 export function supplierAcceptanceDepartures(): readonly DepartureConfig[] {
-  return [...AGIA_TRIADA_DEPARTURES_2027.filter((d) => d.planStatus !== "reserve"), ...AGIA_TRIADA_DEPARTURES_2028];
+  return [
+    ...APTERA_DEPARTURES_2027,
+    ...AGIA_TRIADA_DEPARTURES_2027.filter((d) => d.planStatus !== "reserve"),
+    ...AGIA_TRIADA_DEPARTURES_2028,
+  ];
+}
+
+export function supplierProductId(departureId: string): string | null {
+  return findChaniaDeparture(departureId, { includeTestOnly: false })?.tour.product.id ?? null;
 }
 
 export function commercialSeason(date: string): "2027" | "2028" | "other" {
@@ -59,6 +68,8 @@ async function upsertResponse(
   status: SupplierDepartureStatus,
   alternativeNote: string | null,
 ): Promise<void> {
+  const productId = supplierProductId(departureId);
+  if (!productId) throw new Error("UNKNOWN_SUPPLIER_DEPARTURE");
   const now = new Date().toISOString();
   await env.DB.prepare(
     `INSERT INTO supplier_departure_responses (departure_id, product_id, status, alternative_note, responded_at, updated_at)
@@ -69,7 +80,7 @@ async function upsertResponse(
        responded_at = excluded.responded_at,
        updated_at = excluded.updated_at`,
   )
-    .bind(departureId, AGIA_TRIADA_PRODUCT_ID, status, alternativeNote, now)
+    .bind(departureId, productId, status, alternativeNote, now)
     .run();
 }
 

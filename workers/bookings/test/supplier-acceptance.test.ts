@@ -87,10 +87,13 @@ describe("supplier departure acceptance portal", () => {
   it("lists 2027 and 2028 proposed departures as awaiting confirmation", async () => {
     const res = await call(env, "GET", `/supplier/departures?t=${TOKEN}`);
     expect(res.status).toBe(200);
+    expect(res.text).toContain("APT-2027-05-06");
     expect(res.text).toContain("AGT-2027-06-15");
     expect(res.text).toContain(AGIA_TRIADA_2028_SUN_PRINCESS_ID);
     expect(res.text).toContain("Awaiting supplier confirmation");
     expect(res.text).toContain("2028 dates are kept separate from the 2027 commercial target");
+    expect(res.text).toContain("vehicle and guide costs");
+    expect(res.text).toContain("four paying passengers");
     expect(res.text).not.toMatch(/moysidis/i);
   });
 
