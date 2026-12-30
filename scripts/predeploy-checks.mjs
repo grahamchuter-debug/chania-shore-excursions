@@ -122,6 +122,15 @@ for (const route of bookRoutes) {
 }
 const sitemap = existsSync(join(OUT, "sitemap.xml")) ? read("sitemap.xml") : "";
 check(sitemap.includes("<loc>") && !/<loc>[^<]*\/book\//.test(sitemap), "sitemap.xml: no /book/ URLs");
+const requestRoutes = [...routes.keys()].filter((r) => r.startsWith("/request/"));
+for (const route of requestRoutes) {
+  const html = read(route.slice(1) + "index.html");
+  check(/<meta name="robots" content="noindex, nofollow"\/>/.test(html), `${route}: robots noindex, nofollow`);
+  check(!/stripe|checkout\.stripe|card number|Book now/i.test(html), `${route}: request page does not open checkout`);
+  check(/Nothing is charged on this form/.test(html), `${route}: request page states that nothing is charged`);
+  check(html.includes('data-testid="personalised-request"'), `${route}: personalised request panel present`);
+  check(!sitemap.includes(route), `sitemap.xml: ${route} not listed`);
+}
 const allHtml = [...routes.values()].map((f) => readFileSync(f, "utf8"));
 const priceSchema = allHtml.filter((h) => /"@type":"(Product|Offer|AggregateOffer)"/.test(h)).length;
 check(priceSchema === 0, "no Product / Offer schema with prices on any page");

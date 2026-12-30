@@ -222,6 +222,33 @@ export const AGIA_TRIADA_DEPARTURES_2027: readonly DepartureConfig[] = [
   agiaTriada({ date: "2027-10-26", shipName: "Celebrity Ascent", shipSlug: "celebrity-ascent", cruiseLine: "Celebrity Cruises", portArrival: "08:00", portDeparture: "17:00" }),
 ];
 
+/**
+ * 2028 Agia Triada inventory is kept apart from the 2027 commercial target.
+ * Sun Princess 6 April 2028 is awaiting supplier confirmation: vehicle and guide are unconfirmed,
+ * the date is owner-controlled, and it cannot sell until approval, release and the other sale gates.
+ */
+export const AGIA_TRIADA_2028_SUN_PRINCESS_ID = "AGT-2028-04-06";
+
+export const AGIA_TRIADA_DEPARTURES_2028: readonly DepartureConfig[] = [
+  {
+    ...agiaTriada({
+      date: "2028-04-06",
+      shipName: "Sun Princess",
+      shipSlug: "sun-princess",
+      cruiseLine: "Princess Cruises",
+      portArrival: "07:00",
+      portDeparture: "17:00",
+      scheduleCrossCheck: {
+        status: "not_found",
+        note: "2028 is not yet in the published site schedule file. Port times 07:00–17:00 verified against the 2028 discovery record and the sailing listing.",
+      },
+    }),
+    id: AGIA_TRIADA_2028_SUN_PRINCESS_ID,
+    timesSource: "Verified Sun Princess call, Souda Bay, Thursday 6 April 2028, 07:00–17:00",
+    launchControl: "owner_approval",
+  },
+];
+
 /** Seven long calls (≥9.5h) that fit the 6h40 provisional duration with the conservative return buffer. */
 export const FALASSARNA_DEPARTURES_2027: readonly DepartureConfig[] = [
   falassarna({ date: "2027-06-06", shipName: "Enchanted Princess", shipSlug: "enchanted-princess", cruiseLine: "Princess Cruises", portArrival: "08:00", portDeparture: "18:00", scheduleCrossCheck: siteCorrected("07:00", "17:00") }),

@@ -56,13 +56,16 @@ for (const file of htmlFiles) {
   const is404 = rel.includes("404") || rel.includes("_not-found");
   // Transactional booking routes only: /book/<slug>/ and /book/<slug>/received/.
   const isBookingFlow = /^\/book\/[a-z0-9-]+\/(received\/)?$/.test(rel);
+  // Personalised request-to-book pages: no payment, not for search.
+  const isPersonalRequest = /^\/request\/[a-z0-9-]+\/$/.test(rel);
   if (isNoindex) noindexPages.push(rel);
   else if (!is404) indexedPages.push(rel);
   const isDraft = DRAFT_ROUTES.includes(rel);
   if (isBookingFlow && !isNoindex) fail(`Booking page must be noindex: ${rel}`);
+  if (isPersonalRequest && !isNoindex) fail(`Personalised request page must be noindex: ${rel}`);
   if (isDraft && !isNoindex) fail(`Draft product page must be noindex: ${rel}`);
   if (isDraft && isNoindex) pass(`Staging draft page is noindex: ${rel}`);
-  if (isNoindex && !isLegal && !is404 && !isBookingFlow && !isDraft) {
+  if (isNoindex && !isLegal && !is404 && !isBookingFlow && !isPersonalRequest && !isDraft) {
     fail(`Unexpected noindex on public page: ${rel}`);
   }
 }
@@ -127,6 +130,9 @@ if (existsSync(sitemapPath)) {
   else fail(`Sitemap has non-canonical URLs: ${badUrls.join(", ")}`);
   if (!hasPrivacy && !hasTerms) pass("Sitemap excludes noindex legal pages (privacy, terms)");
   else fail("Sitemap incorrectly includes privacy/terms");
+  const hasPersonalRequest = urls.some((u) => u.includes("/request/"));
+  if (!hasPersonalRequest) pass("Sitemap excludes personalised request pages");
+  else fail("Sitemap incorrectly includes a personalised request page");
 } else {
   fail("sitemap.xml missing from out/");
 }
@@ -184,7 +190,7 @@ if (homeHtml.includes('property="og:title"') && homeHtml.includes('property="og:
   fail("Open Graph metadata missing on homepage");
 }
 
-info("Intentional noindex pages: /privacy/, /terms/, /book/<slug>/ and /book/<slug>/received/, staging-only draft product pages, 404/not-found");
+info("Intentional noindex pages: /privacy/, /terms/, /book/<slug>/ and /book/<slug>/received/, /request/<enquiry>/, staging-only draft product pages, 404/not-found");
 info("Intentional redirects: www→non-www, http→https via Cloudflare + _redirects");
 
 console.log("\n=== SEO QA Report ===\n");

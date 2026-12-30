@@ -108,7 +108,9 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
   const cancelled = new URLSearchParams(search).get("checkout") === "cancelled";
 
   useEffect(() => {
-    const preselect = new URLSearchParams(window.location.search).get("departure");
+    const params = new URLSearchParams(window.location.search);
+    const preselect = params.get("departure");
+    const adultsParam = Number(params.get("adults"));
     let alive = true;
     fetch(`${BOOKINGS_API_URL}/api/bookings/availability?productId=${encodeURIComponent(productId)}`, { cache: "no-store" })
       .then(async (res) => {
@@ -116,8 +118,11 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
         if (!alive) return;
         if (!res.ok || !data.ok) throw new Error(("message" in data && data.message) || "Availability could not be loaded.");
         setLoad({ kind: "ready", data });
-        const pick = data.departures.find((d) => d.id === preselect && isBookable(d));
+        const pick = data.departures.find((d) => d.id === preselect);
         if (pick) setDepartureId(pick.id);
+        if (Number.isInteger(adultsParam) && adultsParam >= 1 && adultsParam <= 10) {
+          setGuests((current) => ({ ...current, adults: adultsParam }));
+        }
       })
       .catch((err: unknown) => {
         if (alive) setLoad({ kind: "error", message: err instanceof Error ? err.message : "Availability could not be loaded." });
@@ -200,7 +205,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
   }
 
   if (load.kind === "loading") {
-    return <p className="text-gray-700" role="status">Loading 2027 departures…</p>;
+    return <p className="text-gray-700" role="status">Loading departures…</p>;
   }
   if (load.kind === "error") {
     return (
@@ -234,44 +239,63 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
         <p className="mt-2 text-sm text-gray-600">
           Departs Souda Cruise Port. Ship times are from published cruise schedules and must be checked against your own cruise documents.
         </p>
-        <ul className="mt-5 grid gap-3 sm:grid-cols-2" data-testid="departure-list">
-          {load.data.departures.map((d) => {
-            const selected = d.id === departureId;
-            const open = isBookable(d);
-            return (
-              <li key={d.id}>
-                <button
-                  type="button"
-                  onClick={() => chooseDeparture(d)}
-                  disabled={!open}
-                  aria-pressed={selected}
-                  data-testid={`departure-${d.id}`}
-                  className={`w-full rounded-xl border p-4 text-left transition ${
-                    selected ? "border-coastal-700 bg-coastal-50 ring-2 ring-coastal-600" : "border-gray-200 bg-white"
-                  } ${open ? "hover:border-coastal-400" : "cursor-not-allowed opacity-60"}`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <span className="font-semibold text-gray-900">{formatDepartureDate(d.date)}</span>
-                    <span className={`pill ${open ? "" : "bg-gray-100 text-gray-600"}`}>{statusLabel(d)}</span>
-                  </div>
-                  <div className="mt-1 text-sm text-gray-700">{d.shipName}</div>
-                  <div className="mt-1 text-xs text-gray-500">
-                    In port {d.portArrival}–{d.portDeparture}
-                    {d.timesToVerify ? " (to verify)" : ""}
-                  </div>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <div className="mt-5 space-y-6" data-testid="departure-list">
+          {[...new Set(load.data.departures.map((d) => d.date.slice(0, 4)))].sort().map((season) => (
+            <div key={season} data-testid={`departure-season-${season}`}>
+              <h3 className="font-display text-lg font-semibold text-gray-900">{season} departures</h3>
+              {season === "2028" && (
+                <p className="mt-1 text-sm text-gray-600">These 2028 dates are kept separate from the 2027 programme.</p>
+              )}
+              <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+                {load.data.departures
+                  .filter((d) => d.date.startsWith(season))
+                  .map((d) => {
+                    const selected = d.id === departureId;
+                    const open = isBookable(d);
+                    return (
+                      <li key={d.id}>
+                        <button
+                          type="button"
+                          onClick={() => chooseDeparture(d)}
+                          disabled={!open}
+                          aria-pressed={selected}
+                          data-testid={`departure-${d.id}`}
+                          className={`w-full rounded-xl border p-4 text-left transition ${
+                            selected ? "border-coastal-700 bg-coastal-50 ring-2 ring-coastal-600" : "border-gray-200 bg-white"
+                          } ${open ? "hover:border-coastal-400" : "cursor-not-allowed opacity-60"}`}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <span className="font-semibold text-gray-900">{formatDepartureDate(d.date)}</span>
+                            <span className={`pill ${open ? "" : "bg-gray-100 text-gray-600"}`}>{statusLabel(d)}</span>
+                          </div>
+                          <div className="mt-1 text-sm text-gray-700">{d.shipName}</div>
+                          <div className="mt-1 text-xs text-gray-500">
+                            In port {d.portArrival}–{d.portDeparture}
+                            {d.timesToVerify ? " (to verify)" : ""}
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+              </ul>
+            </div>
+          ))}
+        </div>
         {bookable.length === 0 && (
           <p className="mt-4 rounded-lg bg-gray-50 p-4 text-gray-700" data-testid="no-departures">
-            No 2027 departures are open for online booking yet. <Link className="underline" href={enquiryLink}>Register interest</Link> and we&apos;ll tell you when your date opens.
+            No departures are open for online booking yet. <Link className="underline" href={enquiryLink}>Register interest</Link> and we&apos;ll tell you when your date opens.
+          </p>
+        )}
+        {departure && !isBookable(departure) && (
+          <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950" data-testid="conditional-reservation">
+            This reservation is conditional. {formatDepartureDate(departure.date)} · {departure.shipName} is awaiting supplier confirmation.
+            Payment is not open for this date. A payment, when booking opens, does not confirm the excursion until our local partner accepts the departure.
+            If they decline, we will offer an alternative tour or a full refund.
           </p>
         )}
       </fieldset>
 
-      <fieldset disabled={!departure}>
+      <fieldset disabled={!departure || !isBookable(departure)}>
         <legend className="font-display text-2xl font-semibold text-gray-900">2. Who&apos;s coming?</legend>
         <p className="mt-2 text-sm text-gray-600">
           Small group, maximum {load.data.maxGroupSize ?? 10} passengers. Everyone takes a seat and pays for it, including infants. Child seats are free when you tell us children&apos;s ages.
@@ -281,7 +305,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
             {load.data.inclusions.summary}
           </p>
         )}
-        {departure && departure.seatCap != null && departure.seatCap < (load.data.maxGroupSize ?? 10) && (
+        {departure && isBookable(departure) && departure.seatCap != null && departure.seatCap > 0 && departure.seatCap < (load.data.maxGroupSize ?? 10) && (
           <p className="mt-2 text-sm text-gray-600" data-testid="seat-cap-note">
             This date currently takes up to {departure.seatCap} guests. For a larger party, <Link className="underline" href={enquiryLink}>ask us</Link>.
           </p>
@@ -316,7 +340,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
         )}
       </fieldset>
 
-      <fieldset disabled={!departure}>
+      <fieldset disabled={!departure || !isBookable(departure)}>
         <legend className="font-display text-2xl font-semibold text-gray-900">3. Lead guest</legend>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="block text-sm font-medium text-gray-800">
@@ -338,11 +362,11 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
         </div>
       </fieldset>
 
-      <fieldset disabled={!departure} className="space-y-3">
+      <fieldset disabled={!departure || !isBookable(departure)} className="space-y-3">
         <legend className="font-display text-2xl font-semibold text-gray-900">4. Please confirm</legend>
         <label className="flex gap-3 text-sm text-gray-800">
           <input type="checkbox" className="mt-1 h-5 w-5" checked={ackRequest} onChange={(e) => setAckRequest(e.target.checked)} data-testid="ack-request" />
-          <span>I understand this is a booking request. My places are confirmed only when I receive a separate confirmation email.</span>
+          <span>I understand this is a conditional reservation. Payment does not confirm the excursion. My places are confirmed only when I receive a separate confirmation email after our local partner accepts the departure. If they decline, you will offer an alternative tour or a full refund.</span>
         </label>
         <label className="flex gap-3 text-sm text-gray-800">
           <input type="checkbox" className="mt-1 h-5 w-5" checked={ackMinimum} onChange={(e) => setAckMinimum(e.target.checked)} data-testid="ack-minimum" />
@@ -396,6 +420,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
           className="btn-primary mt-4 w-full disabled:cursor-not-allowed disabled:opacity-60"
           disabled={
             !departure ||
+            !isBookable(departure) ||
             submitting ||
             !ackRequest ||
             !ackMinimum ||
@@ -410,7 +435,7 @@ export function BookingEngine({ product }: { product: BookingProductRef }) {
           {submitting ? "Opening secure payment…" : "Continue to secure payment"}
         </button>
         <p className="mt-3 text-xs text-gray-600">
-          You&apos;re booking directly with Wow A Tour. Payment is taken securely by Stripe in euros. We&apos;ll email your booking acknowledgement with your payment details straight away. Your booking stays provisional until we email your confirmation.
+          You&apos;re booking directly with Wow A Tour. Payment is taken securely by Stripe in euros. We&apos;ll email your booking acknowledgement with your payment details straight away. Your booking stays provisional until we email your confirmation. If the local partner declines, we will offer an alternative tour or a full refund.
         </p>
       </div>
     </form>
